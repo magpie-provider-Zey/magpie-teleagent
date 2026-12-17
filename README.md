@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icon.svg" width="104" alt="TeleAgent">
+
 # TeleAgent 星辰超级智能体 for magpie
 
 ### 天翼 AI 账号登录、superagent-auth-v1 签名、6 模型目录、思考档位、积分余额、每日签到与自动续期。

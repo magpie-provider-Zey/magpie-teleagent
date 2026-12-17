@@ -14,7 +14,8 @@
     "CHANGELOG.md",
     "ERROR-CODES.md",
     "LICENSE",
-    "registry-entry.json"
+    "registry-entry.json",
+    "assets"
   ],
   "keywords": [
     "magpie",
