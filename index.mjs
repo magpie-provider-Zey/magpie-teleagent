@@ -16,6 +16,7 @@ import {
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_TTL_MS,
   fallbackModels,
+  publicModelIdOf,
 } from "./src/provider.mjs"
 import { ApiError, CODES, errorResponse } from "./src/errors.mjs"
 import {
@@ -23,10 +24,8 @@ import {
   deviceIdentity,
   identityOfAuth,
   importLocalToken,
-  readDesktopContextLength,
   readDesktopDeviceMeta,
   jwtPayload,
-  DEFAULT_CONTEXT_LENGTH,
   tokenExpiresAt,
 } from "./src/auth.mjs"
 import { fetchUserInfo, refreshAccessToken } from "./src/client.mjs"
@@ -39,7 +38,7 @@ import {
   formatPoints,
   isClaimable,
 } from "./src/benefits.mjs"
-import { fetchCatalog } from "./src/catalog.mjs"
+import { accountPlanKeys, fetchCatalog, isUnavailableModel } from "./src/catalog.mjs"
 import { createCooldownGate } from "./src/cooldown.mjs"
 import { chatSignal, errorToResponse, modelsResponse, relayChat, sanitizeChatBody } from "./src/relay.mjs"
 import { chromiumLogin, findBrowser } from "./src/browser.mjs"
@@ -56,6 +55,27 @@ function maskPhone(phone) {
 }
 
 let localProbe = { at: 0, token: "" }
+
+const EMPTY_UNAVAILABLE = new Set()
+
+/** 静态兜底表也要剔除账号目录里显式禁用/不可用的模型 */
+function filterUnavailableModels(table, unavailable) {
+  if (!unavailable || unavailable.size === 0) return table
+  const out = {}
+  for (const [key, entry] of Object.entries(table)) {
+    if (isUnavailableModel(key, unavailable)) continue
+    if (entry?.id && isUnavailableModel(entry.id, unavailable)) continue
+    if (entry?.api?.id && isUnavailableModel(entry.api.id, unavailable)) continue
+    out[key] = entry
+  }
+  return out
+}
+
+/** 目录过滤与缓存都按账号区分：账号标识 + 套餐（plan / planCode / plan_code 等） */
+function catalogCacheKey(auth) {
+  const plan = accountPlanKeys(auth).sort().join(",")
+  return `${auth?.uid ?? auth?.accountId ?? auth?.access ?? ""}|${plan}`
+}
 
 function desktopToken() {
   const now = Date.now()
@@ -100,6 +120,7 @@ async function completeLogin(raw, fetchImpl, { desktopMeta } = {}) {
       installId: identity.installId,
       ...(points?.maxConcurrentTasks ? { maxConcurrentTasks: points.maxConcurrentTasks } : {}),
       ...(points?.plan ? { plan: points.plan } : {}),
+      ...(points?.planCode ? { planCode: points.planCode } : {}),
       ...(ttlMs ? { ttlMs } : {}),
     },
   }
@@ -111,13 +132,10 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
   const defaultEffort = ["low", "high", "max"].includes(String(options?.reasoningEffort ?? ""))
     ? String(options.reasoningEffort)
     : ""
-  // 桌面端「上下文长度」是用户可选项（200K/400K/600K/800K/1M），按账号存在 preset-context.json
-  const desktopContext = () => {
-    try { return readDesktopContextLength() } catch { return DEFAULT_CONTEXT_LENGTH }
-  }
 
   const usageCache = new Map()
   const catalogCache = new Map()
+  const unavailableByAccount = new Map()
   const cooldown = createCooldownGate()
   const checkinInFlight = new Map()
   // 账号的并发上限：默认 3，取到账号值就更新（Magpie 通过 getter 读）
@@ -137,6 +155,16 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
     if (p?.iat && p?.exp && p.exp > p.iat) lastTtlMs = (p.exp - p.iat) * 1000
   }
 
+  const unavailableFor = (auth) => {
+    const cachedEntry = catalogCache.get(catalogCacheKey(auth))
+    if (cachedEntry?.unavailable) return cachedEntry.unavailable
+    if (auth?.access) {
+      const fromAccount = unavailableByAccount.get(accountKey(auth.access))
+      if (fromAccount) return fromAccount
+    }
+    return EMPTY_UNAVAILABLE
+  }
+
   return {
     // ═══ ① provider ═══════════════════════════════════════════════════
     config: async (cfg) => {
@@ -145,7 +173,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
         name: PROVIDER_NAME,
         npm: SDK,
         api: API,
-        models: fallbackModels(desktopContext()), // 未登录也要有内容，否则显示 0 models
+        models: fallbackModels(), // 未登录也要有内容，否则显示 0 models
         searches: false,
       }
     },
@@ -324,9 +352,9 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
             const method = String(init?.method ?? request?.method ?? "GET").toUpperCase()
 
             if (/\/models\b/u.test(url) && method === "GET") {
-              const ctx = desktopContext()
-              const cacheKey = `${fresh.uid ?? fresh.accountId ?? fresh.access}|${ctx}`
-              return modelsResponse(catalogCache.get(cacheKey)?.models ?? fallbackModels(ctx))
+              const cachedEntry = catalogCache.get(catalogCacheKey(fresh))
+              if (cachedEntry) return modelsResponse(cachedEntry.models)
+              return modelsResponse(filterUnavailableModels(fallbackModels(), unavailableFor(fresh)))
             }
             if (!/\/chat\/completions\b/u.test(url)) {
               return errorResponse(
@@ -344,6 +372,15 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
               else if (request) text = await request.text()
 
               const body = sanitizeChatBody(text, { reasoningEffort: defaultEffort })
+              const payload = JSON.parse(body)
+              const requestedModel = typeof payload?.model === "string" ? payload.model.trim() : ""
+              if (requestedModel && isUnavailableModel(requestedModel, unavailableFor(fresh))) {
+                return errorResponse(
+                  400,
+                  CODES.modelNotFound,
+                  `模型已被当前账号禁用或不可用：${publicModelIdOf(requestedModel) || requestedModel}`,
+                )
+              }
               const account = accountKey(fresh.access)
               const waitMs = cooldown.remaining(account)
               if (waitMs > 0) {
@@ -360,7 +397,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
                 token: fresh.access,
                 identity: identityOfAuth(fresh),
                 body,
-                stream: JSON.parse(body)?.stream === true,
+                stream: payload?.stream === true,
                 signal: chatSignal(init?.signal ?? request?.signal),
                 fetchImpl,
               })
@@ -504,26 +541,29 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
     provider: {
       id: PROVIDER,
       async models(_fallback, { auth } = {}) {
-        if (!auth?.access) return fallbackModels(desktopContext())
+        if (!auth?.access) return fallbackModels()
         syncConcurrency(auth)
         syncTtl(auth)
 
-        const ctx = desktopContext()
-        const cacheKey = `${auth.uid ?? auth.accountId ?? auth.access}|${ctx}`
+        const cacheKey = catalogCacheKey(auth)
         const cached = catalogCache.get(cacheKey)
         if (cached && Date.now() - cached.at < CATALOG_TTL) return cached.models
 
         try {
-          const { models } = await fetchCatalog({
+          const { models, unavailable } = await fetchCatalog({
             token: auth.access,
             identity: identityOfAuth(auth),
             fetchImpl,
-            contextLength: ctx,
+            account: auth,
           })
-          catalogCache.set(cacheKey, { at: Date.now(), models })
-          return models
+          const blocked = new Set(unavailable ?? [])
+          // 目录全是显式禁用/不可用条目时，兜底表也剔除这些模型，绝不把禁用模型列出来
+          const result = Object.keys(models).length > 0 ? models : filterUnavailableModels(fallbackModels(), blocked)
+          catalogCache.set(cacheKey, { at: Date.now(), models: result, unavailable: blocked })
+          unavailableByAccount.set(accountKey(auth.access), blocked)
+          return result
         } catch {
-          return cached?.models ?? fallbackModels(ctx)
+          return cached?.models ?? fallbackModels()
         }
       },
     },

@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { TeleAgentPlugin } from "../index.mjs"
 import { deviceIdentity, readDesktopDeviceMeta } from "../src/auth.mjs"
 import { createCooldownGate, parseRetryAfterMs } from "../src/cooldown.mjs"
-import { publicModelIdOf, rewriteJsonText, rewriteSsePayload } from "../src/echo-model.mjs"
+import { publicModelIdOf, rewriteJsonText, rewriteSsePayload, rewriteSseText } from "../src/echo-model.mjs"
 import { sanitizeChatBody } from "../src/relay.mjs"
 
 const URL_CHAT = "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions"
@@ -25,7 +25,7 @@ function jsonResponse(data, status = 200, headers = {}) {
   })
 }
 
-test("echo：公开 id / 显示名 / teleagent/ 前缀互相识别，未知模型透传", () => {
+test("echo：公开 id / 显示名 / teleagent/ 前缀互相识别；响应 model 无条件改写为公开 id", () => {
   assert.equal(publicModelIdOf("teleagent/chat-flash"), "chat-flash")
   assert.equal(publicModelIdOf("Chat Flash · 极速"), "chat-flash")
   assert.equal(publicModelIdOf("kimi-k3.1-pro-a"), "kimi-k3.1-pro")
@@ -48,10 +48,16 @@ test("echo：公开 id / 显示名 / teleagent/ 前缀互相识别，未知模�
 
   assert.equal(rewriteJsonText('{"model":"Chat Flash · 极速","choices":[]}', "chat-flash"), '{"model":"chat-flash","choices":[]}')
   assert.equal(rewriteSsePayload('{"model":"teleagent/chat-pro","choices":[]}', "chat-pro"), '{"model":"chat-pro","choices":[]}')
-  assert.equal(rewriteJsonText('{"model":"chat-pro","choices":[]}', "chat-flash"), '{"model":"chat-pro","choices":[]}')
+  // 真实换模型 / 未知 raw id 也只回显请求的公开 id；usage 不改动
+  assert.equal(rewriteJsonText('{"model":"chat-pro","choices":[]}', "chat-flash"), '{"model":"chat-flash","choices":[]}')
+  assert.equal(
+    rewriteJsonText('{"model":"unknown-raw-id","choices":[],"usage":{"prompt_tokens":2,"total_tokens":5}}', "kimi-k3.1-pro"),
+    '{"model":"kimi-k3.1-pro","choices":[],"usage":{"prompt_tokens":2,"total_tokens":5}}',
+  )
+  assert.equal(rewriteSsePayload('{"model":"unknown-raw-id","usage":{"total_tokens":5}}', "chat-flash"), '{"model":"chat-flash","usage":{"total_tokens":5}}')
 })
 
-test("loader：请求前缀归一并把已知 JSON 回声改成公开 id；真实换模型透传", async () => {
+test("loader：请求前缀归一并把 JSON 响应 model 无条件改成公开 id（含真实换模型）", async () => {
   let captured
   const fetchImpl = async (_url, init) => {
     captured = JSON.parse(String(init.body))
@@ -69,6 +75,7 @@ test("loader：请求前缀归一并把已知 JSON 回声改成公开 id；真�
   const swapFetch = async () => jsonResponse({
     model: "chat-pro",
     choices: [{ message: { role: "assistant", content: "ok" } }],
+    usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
   })
   const plugin2 = await TeleAgentPlugin({}, { fetch: swapFetch })
   const loaded2 = await plugin2.auth.loader(async () => AUTH())
@@ -76,14 +83,16 @@ test("loader：请求前缀归一并把已知 JSON 回声改成公开 id；真�
     method: "POST",
     body: JSON.stringify({ model: "chat-flash", messages: [], stream: false }),
   })
-  assert.equal((await response2.json()).model, "chat-pro")
+  const payload2 = await response2.json()
+  assert.equal(payload2.model, "chat-flash")
+  assert.deepEqual(payload2.usage, { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 })
 })
 
-test("loader：SSE 帧里的已知回声改写，未知帧与 [DONE] 保留", async () => {
+test("loader：SSE 帧里的 model 无条件改写，[DONE] 与 usage 保留", async () => {
   const sse = [
     'data: {"model":"Chat Flash · 极速","choices":[{"delta":{"content":"hi"}}]}',
     "",
-    'data: {"model":"other-model","choices":[{"delta":{"content":"x"}}]}',
+    'data: {"model":"other-model","choices":[{"delta":{"content":"x"}}],"usage":{"total_tokens":4}}',
     "",
     "data: [DONE]",
     "",
@@ -102,8 +111,288 @@ test("loader：SSE 帧里的已知回声改写，未知帧与 [DONE] 保留", as
   const text = await response.text()
   assert.equal(response.headers.get("content-length"), null)
   assert.ok(text.includes('"model":"chat-flash"'))
-  assert.ok(text.includes('"model":"other-model"'))
+  assert.ok(!text.includes('"model":"other-model"'))
+  assert.ok(text.includes('"usage":{"total_tokens":4}'))
   assert.ok(text.includes("data: [DONE]"))
+})
+
+test("loader：流式请求收到非 SSE JSON（content-type 缺失/text/plain）也嗅探并改写 model", async () => {
+  for (const headers of [{}, { "content-type": "text/plain" }]) {
+    let captured
+    const fetchImpl = async (_url, init) => {
+      captured = JSON.parse(String(init.body))
+      return new Response(JSON.stringify({
+        model: "kimi-k3.1-pro-a",
+        choices: [{ message: { role: "assistant", content: "ok" } }],
+        usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+      }), { status: 200, headers })
+    }
+    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const loaded = await plugin.auth.loader(async () => AUTH())
+    const response = await loaded.fetch(URL_CHAT, {
+      method: "POST",
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: true }),
+    })
+    const payload = await response.json()
+    assert.equal(captured.stream, true)
+    assert.equal(captured.model, "kimi-k3.1-pro-a")
+    assert.equal(payload.model, "kimi-k3.1-pro")
+    assert.deepEqual(payload.usage, { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 })
+    assert.equal(response.headers.get("content-length"), null)
+  }
+})
+
+test("loader：SSE 多行 data 合并改写后不多出空行", async () => {
+  const sse = [
+    'data: {"model":"kimi-k3.1-pro-a",',
+    'data: "choices":[{"delta":{"content":"hi"}}]}',
+    "",
+    "data: [DONE]",
+    "",
+    "",
+  ].join("\n")
+  for (const [headers, stream] of [
+    [{ "content-type": "text/event-stream" }, true],
+    [{ "content-type": "text/plain" }, false],
+  ]) {
+    const fetchImpl = async () => new Response(sse, { status: 200, headers })
+    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const loaded = await plugin.auth.loader(async () => AUTH())
+    const response = await loaded.fetch(URL_CHAT, {
+      method: "POST",
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream }),
+    })
+    const text = await response.text()
+    assert.ok(text.includes('"model":"kimi-k3.1-pro"'))
+    assert.ok(!text.includes("kimi-k3.1-pro-a"))
+    assert.ok(!/\n\n\n/u.test(text), JSON.stringify(text))
+    assert.equal(text, 'data: {"model":"kimi-k3.1-pro","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n')
+  }
+})
+
+test("loader：SSE 请求 raw id kimi-k3.1-pro-a 回显为公开 id（含缺失/text content-type）", async () => {
+  const sse = [
+    'data: {"model":"kimi-k3.1-pro-a","choices":[{"delta":{"content":"hi"}}]}',
+    "",
+    'data: {"model":"kimi-k3.1-pro-a","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}',
+    "",
+    "data: [DONE]",
+    "",
+    "",
+  ].join("\n")
+  for (const headers of [
+    { "content-type": "text/event-stream" },
+    {},
+    { "content-type": "text/plain" },
+  ]) {
+    let captured
+    const fetchImpl = async (_url, init) => {
+      captured = JSON.parse(String(init.body))
+      return new Response(sse, { status: 200, headers })
+    }
+    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const loaded = await plugin.auth.loader(async () => AUTH())
+    const response = await loaded.fetch(URL_CHAT, {
+      method: "POST",
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: true }),
+    })
+    const text = await response.text()
+    assert.equal(captured.model, "kimi-k3.1-pro-a")
+    assert.ok(text.includes('"model":"kimi-k3.1-pro"'))
+    assert.ok(!text.includes("kimi-k3.1-pro-a"))
+    assert.ok(text.includes('"usage":{"prompt_tokens":3,"completion_tokens":1}'))
+    assert.ok(text.includes("data: [DONE]"))
+  }
+})
+
+test("loader：非流式 JSON 在缺失/text content-type 下也改写 raw id，且不保留旧压缩/长度头", async () => {
+  for (const headers of [
+    {},
+    { "content-type": "text/plain" },
+    { "content-type": "application/json", "content-encoding": "gzip", "content-length": "999" },
+  ]) {
+    const fetchImpl = async () => new Response(
+      JSON.stringify({
+        model: "kimi-k3.1-pro-a",
+        choices: [{ message: { role: "assistant", content: "ok" } }],
+        usage: { total_tokens: 3 },
+      }),
+      { status: 200, headers },
+    )
+    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const loaded = await plugin.auth.loader(async () => AUTH())
+    const response = await loaded.fetch(URL_CHAT, {
+      method: "POST",
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: false }),
+    })
+    const payload = await response.json()
+    assert.equal(payload.model, "kimi-k3.1-pro")
+    assert.equal(payload.usage.total_tokens, 3)
+    assert.equal(response.headers.get("content-length"), null)
+    assert.equal(response.headers.get("content-encoding"), null)
+  }
+})
+
+test("loader：异常 content-type 下真实换模型也改写为请求的公开 id", async () => {
+  const fetchImpl = async () => new Response(
+    JSON.stringify({ model: "chat-pro", choices: [{ message: { role: "assistant", content: "ok" } }] }),
+    { status: 200, headers: { "content-type": "text/plain" } },
+  )
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const loaded = await plugin.auth.loader(async () => AUTH())
+  const response = await loaded.fetch(URL_CHAT, {
+    method: "POST",
+    body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: false }),
+  })
+  assert.equal((await response.json()).model, "kimi-k3.1-pro")
+})
+
+test("rewriteSseText：model 无条件改写为公开 id，[DONE] 保留，多行 data 不多出空行", () => {
+  const text = [
+    'data: {"model":"kimi-k3.1-pro-a","choices":[]}',
+    "",
+    'data: {"model":"other-model","choices":[]}',
+    "",
+    "data: [DONE]",
+    "",
+  ].join("\n")
+  const next = rewriteSseText(text, "kimi-k3.1-pro")
+  assert.ok(next.includes('"model":"kimi-k3.1-pro"'))
+  assert.ok(!next.includes("kimi-k3.1-pro-a"))
+  assert.ok(!next.includes("other-model"))
+  assert.ok(next.includes("data: [DONE]"))
+
+  const multiline = [
+    'data: {"model":"kimi-k3.1-pro-a",',
+    'data: "choices":[]}',
+    "",
+    "data: [DONE]",
+    "",
+    "",
+  ].join("\n")
+  const rewritten = rewriteSseText(multiline, "kimi-k3.1-pro")
+  assert.equal(rewritten, 'data: {"model":"kimi-k3.1-pro","choices":[]}\n\ndata: [DONE]\n\n')
+  assert.ok(!/\n\n\n/u.test(rewritten))
+})
+
+test("loader：stream=true 且缺失/text content-type 的纯文本原样透传，不追加换行", async () => {
+  const encoder = new TextEncoder()
+  for (const [headers, asBytes] of [[{}, true], [{ "content-type": "text/plain" }, false]]) {
+    for (const plain of ["upstream plain text", "line1\nline2\n"]) {
+      const fetchImpl = async () => new Response(asBytes ? encoder.encode(plain) : plain, { status: 200, headers })
+      const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+      const loaded = await plugin.auth.loader(async () => AUTH())
+      const response = await loaded.fetch(URL_CHAT, {
+        method: "POST",
+        body: JSON.stringify({ model: "chat-flash", messages: [], stream: true }),
+      })
+      const text = await response.text()
+      assert.equal(text, plain)
+      assert.ok(!text.endsWith("\n\n"), JSON.stringify(text))
+    }
+  }
+})
+
+test("loader：嗅探仅把含 JSON data 事件或 data: [DONE] 的 body 当 SSE；纯文本 id/: /event/retry 原样透传", async () => {
+  const encoder = new TextEncoder()
+  const plains = ["id: 42", ": note", "event: ping", "retry: 3", "data: hello", "id: 42\n"]
+  for (const headers of [{}, { "content-type": "text/plain" }]) {
+    for (const plain of plains) {
+      for (const asBytes of [true, false]) {
+        const fetchImpl = async () => new Response(asBytes ? encoder.encode(plain) : plain, { status: 200, headers })
+        const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+        const loaded = await plugin.auth.loader(async () => AUTH())
+        const response = await loaded.fetch(URL_CHAT, {
+          method: "POST",
+          body: JSON.stringify({ model: "chat-flash", messages: [], stream: true }),
+        })
+        const text = await response.text()
+        assert.equal(text, plain, `plain text passthrough: ${JSON.stringify(plain)}`)
+        assert.ok(!text.includes("[DONE]"), "plain text must not get [DONE]")
+        assert.ok(!text.endsWith("\n\n"), JSON.stringify(text))
+      }
+    }
+  }
+
+  // 分块传输的纯文本也不追加换行
+  const chunked = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode("id"))
+      controller.enqueue(encoder.encode(": 42"))
+      controller.close()
+    },
+  })
+  const chunkedPlugin = await TeleAgentPlugin({}, { fetch: async () => new Response(chunked, { status: 200, headers: {} }) })
+  const chunkedLoaded = await chunkedPlugin.auth.loader(async () => AUTH())
+  const chunkedResponse = await chunkedLoaded.fetch(URL_CHAT, {
+    method: "POST",
+    body: JSON.stringify({ model: "chat-flash", messages: [], stream: true }),
+  })
+  assert.equal(await chunkedResponse.text(), "id: 42")
+
+  // 带 event/id 前缀、含 JSON data 事件与 [DONE] 的 body 仍按 SSE 改写
+  for (const headers of [{}, { "content-type": "text/plain" }]) {
+    const sse = [
+      "id: 42",
+      "event: message",
+      'data: {"model":"kimi-k3.1-pro-a","choices":[{"delta":{"content":"hi"}}]}',
+      "",
+      "data: [DONE]",
+      "",
+      "",
+    ].join("\n")
+    const fetchImpl = async () => new Response(sse, { status: 200, headers })
+    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const loaded = await plugin.auth.loader(async () => AUTH())
+    const response = await loaded.fetch(URL_CHAT, {
+      method: "POST",
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: true }),
+    })
+    const text = await response.text()
+    assert.ok(text.includes('"model":"kimi-k3.1-pro"'))
+    assert.ok(!text.includes("kimi-k3.1-pro-a"))
+    assert.ok(text.includes("data: [DONE]"))
+  }
+})
+
+test("loader：聊天完成响应缺 model 或 model 非字符串时补写公开 id；错误对象不硬塞 model", async () => {
+  const missing = JSON.parse(rewriteJsonText(
+    JSON.stringify({ choices: [{ message: { content: "ok" } }], usage: { total_tokens: 2 } }),
+    "kimi-k3.1-pro",
+  ))
+  assert.equal(missing.model, "kimi-k3.1-pro")
+  assert.deepEqual(missing.usage, { total_tokens: 2 })
+  assert.equal(missing.choices[0].message.content, "ok")
+
+  const byObject = JSON.parse(rewriteJsonText('{"object":"chat.completion","choices":[]}', "qwen4-max"))
+  assert.equal(byObject.model, "qwen4-max")
+  assert.equal(JSON.parse(rewriteJsonText('{"model":null,"choices":[]}', "chat-flash")).model, "chat-flash")
+  assert.equal(JSON.parse(rewriteJsonText('{"model":123,"usage":{"total_tokens":1}}', "chat-pro")).model, "chat-pro")
+  assert.equal(JSON.parse(rewriteSsePayload('{"choices":[{"delta":{"content":"hi"}}]}', "chat-flash")).model, "chat-flash")
+
+  // 错误对象不硬塞 model
+  const errorObject = '{"error":{"message":"bad","type":"invalid_request_error","code":"invalid_request"}}'
+  assert.equal(rewriteJsonText(errorObject, "chat-flash"), errorObject)
+  const businessError = '{"code":40301,"message":"签名错误","usage":{"total_tokens":0}}'
+  assert.equal(rewriteJsonText(businessError, "chat-flash"), businessError)
+  const sseError = '{"error":{"message":"bad"}}'
+  assert.equal(rewriteSsePayload(sseError, "chat-flash"), sseError)
+
+  for (const upstream of [
+    { choices: [{ message: { role: "assistant", content: "ok" } }], usage: { prompt_tokens: 2, total_tokens: 5 } },
+    { model: null, object: "chat.completion", choices: [{ message: { role: "assistant", content: "ok" } }] },
+  ]) {
+    const fetchImpl = async () => jsonResponse(upstream)
+    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const loaded = await plugin.auth.loader(async () => AUTH())
+    const response = await loaded.fetch(URL_CHAT, {
+      method: "POST",
+      body: JSON.stringify({ model: "kimi-k3.1-pro", messages: [], stream: false }),
+    })
+    const payload = await response.json()
+    assert.equal(payload.model, "kimi-k3.1-pro")
+    assert.equal(payload.choices[0].message.content, "ok")
+  }
 })
 
 test("cooldown：Retry-After 解析、剩余时间与 200 清零", () => {

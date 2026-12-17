@@ -29,9 +29,13 @@ export const PATHS = Object.freeze({
   tokenRefresh: "/cowork/auth/token-refresh",
 })
 
-// 目录接口的 context_limit 实测恒 null：窗口与输出由客户端按预置配置补齐。
-export const CONTEXT_WINDOW = 400_000
+// 目录接口的 context_limit 实测恒 null：没有上游真实值就不写 limit.context，
+// 不用未证实的 400K preset 兜底。MAX_OUTPUT 只用于请求体 max_tokens 封顶。
 export const MAX_OUTPUT = 65_536
+/** 满 1,000,000 的上下文统一写 1,000,000：前端 ctxShort 只在整除时画 1M，否则会显示 1.0M */
+export const CONTEXT_CAP = 1_000_000
+/** 模型 tag 的长度上限（magpie 前端约定不超过 16 字） */
+export const TAG_MAX_LENGTH = 16
 
 export const REQUEST_TIMEOUT = 30_000
 // 官方桌面端给单轮 20 分钟；这里取 10 分钟，够长代码/推理任务，又不至于无限挂
@@ -104,15 +108,98 @@ export function apiModelIdOf(value) {
   return API_MODEL_IDS[publicId] ?? publicId
 }
 
-/** 模型条目（magpie 的 provider.models / config 共用） */
-export function modelEntry({ id, apiId = id, name, rate, description, context = CONTEXT_WINDOW, output = MAX_OUTPUT, isDefault = false, vision = false }) {
+function positiveNumber(value) {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN
+  return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+/**
+ * 上下文窗口归一：>= 1,000,000 统一写 1,000,000，保证前端显示 1M（不显示 1.0M）；
+ * 不满 1M 保留真实值；没有上游正值时返回 undefined（不猜默认值）。
+ */
+export function contextLimitFor(context) {
+  const n = positiveNumber(context)
+  if (!n) return undefined
+  const rounded = Math.round(n)
+  return rounded >= CONTEXT_CAP ? CONTEXT_CAP : rounded
+}
+
+function tagChars(text) {
+  return Array.from(String(text ?? "").trim())
+}
+
+function tagLength(text) {
+  return String(text ?? "").length
+}
+
+function truncateTag(text, max = TAG_MAX_LENGTH) {
+  const chars = tagChars(text)
+  if (tagLength(chars.join("")) <= max) return chars.join("")
+  if (max <= 1) return chars.slice(0, Math.max(0, max)).join("")
+  const budget = max - 1 // 预留一个省略号
+  const kept = []
+  let used = 0
+  for (const ch of chars) {
+    if (used + ch.length > budget) break
+    kept.push(ch)
+    used += ch.length
+  }
+  return `${kept.join("").trimEnd()}…`
+}
+
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+}
+
+function hasContextTag(existing, ctxTag) {
+  const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(ctxTag)}(?=$|[^\\p{L}\\p{N}])`, "iu")
+  return pattern.test(existing)
+}
+
+/**
+ * 模型 tag：
+ * - 不满 1M：返回 `${Math.round(context/1000)}K`（如 400K、259K、116K、40K）
+ * - 已有 tag：合并为 `${ctxTag} · ${existingTag}`；已有的同值 K tag 不重复拼接；
+ *   超过 16 字先试紧凑形式（去空格），仍超长再按字符截断原 tag（代理对安全）
+ * - >= 1M 或无上下文：不写上下文 tag（前端自己画 1M 徽章）；原有 tag 保留
+ */
+export function contextTagFor(context, existingTag) {
+  const existing = String(existingTag ?? "").trim()
+  const n = positiveNumber(context)
+  if (!n || n >= CONTEXT_CAP) return existing ? truncateTag(existing) : undefined
+  const ctxTag = `${Math.round(n / 1000)}K`
+  if (!existing) return ctxTag
+  if (existing === ctxTag || hasContextTag(existing, ctxTag)) return truncateTag(existing)
+  const spaced = `${ctxTag} · ${existing}`
+  if (tagLength(spaced) <= TAG_MAX_LENGTH) return spaced
+  // 先试紧凑形式，不丢原信息
+  for (const sep of ["·", " "]) {
+    const compact = `${ctxTag}${sep}${existing}`
+    if (tagLength(compact) <= TAG_MAX_LENGTH) return compact
+  }
+  // 仍超长：保留上下文 tag，截断原 tag，不拆代理对
+  const prefix = `${ctxTag}·`
+  const budget = TAG_MAX_LENGTH - tagLength(prefix)
+  if (budget <= 0) return truncateTag(ctxTag)
+  return `${prefix}${truncateTag(existing, budget)}`
+}
+
+/** 模型条目（magpie 的 provider.models / config 共用）；没有真实值时不写 limit 字段 */
+export function modelEntry({ id, apiId = id, name, rate, description, context, output, tag, isDefault = false, vision = false }) {
+  const limitContext = contextLimitFor(context)
+  const limitOutput = positiveNumber(output)
+  const tagText = contextTagFor(limitContext, tag)
+  const limit = {}
+  if (limitContext !== undefined) limit.context = limitContext
+  if (limitOutput !== undefined) limit.output = Math.round(limitOutput)
   return {
     id,
     name: name || id,
     api: { id: apiId, url: API, npm: SDK },
     status: "active",
-    limit: { context, output },
+    ...(Object.keys(limit).length > 0 ? { limit } : {}),
     ...(rate ? { rate } : {}),
+    ...(tagText ? { tag: tagText } : {}),
     ...(isDefault ? { default: true } : {}),
     ...(description ? { description } : {}),
     modalities: { input: vision ? ["text", "image"] : ["text"], output: ["text"] },
@@ -129,14 +216,14 @@ export function modelEntry({ id, apiId = id, name, rate, description, context = 
   }
 }
 
-/** 未登录 / 目录失败时的兜底：与 2026-12-17 在线目录的 6 个模型对齐 */
-export function fallbackModels(contextLength = CONTEXT_WINDOW) {
+/** 未登录 / 目录失败时的兜底：与 2026-12-17 在线目录的 6 个模型对齐；没有上游真实值，不写 limit */
+export function fallbackModels() {
   return {
-    "chat-pro": modelEntry({ id: "chat-pro", name: DISPLAY_NAMES["chat-pro"], rate: "x0.6", isDefault: true, context: contextLength, vision: VISION_MODELS.includes("chat-pro") }),
-    "chat-flagship": modelEntry({ id: "chat-flagship", name: DISPLAY_NAMES["chat-flagship"], rate: "x1.0", context: contextLength, vision: VISION_MODELS.includes("chat-flagship") }),
-    "chat-flash": modelEntry({ id: "chat-flash", name: DISPLAY_NAMES["chat-flash"], rate: "x0.2", context: contextLength, vision: VISION_MODELS.includes("chat-flash") }),
-    "xing4.1-preview": modelEntry({ id: "xing4.1-preview", name: DISPLAY_NAMES["xing4.1-preview"], context: contextLength, vision: VISION_MODELS.includes("xing4.1-preview") }),
-    "qwen4-max": modelEntry({ id: "qwen4-max", name: DISPLAY_NAMES["qwen4-max"], rate: "x2.1", context: contextLength, vision: VISION_MODELS.includes("qwen4-max") }),
-    "kimi-k3.1-pro": modelEntry({ id: "kimi-k3.1-pro", apiId: "kimi-k3.1-pro-a", name: DISPLAY_NAMES["kimi-k3.1-pro"], rate: "x4.3", context: contextLength, vision: VISION_MODELS.includes("kimi-k3.1-pro") }),
+    "chat-pro": modelEntry({ id: "chat-pro", name: DISPLAY_NAMES["chat-pro"], rate: "x0.6", isDefault: true, vision: VISION_MODELS.includes("chat-pro") }),
+    "chat-flagship": modelEntry({ id: "chat-flagship", name: DISPLAY_NAMES["chat-flagship"], rate: "x1.0", vision: VISION_MODELS.includes("chat-flagship") }),
+    "chat-flash": modelEntry({ id: "chat-flash", name: DISPLAY_NAMES["chat-flash"], rate: "x0.2", vision: VISION_MODELS.includes("chat-flash") }),
+    "xing4.1-preview": modelEntry({ id: "xing4.1-preview", name: DISPLAY_NAMES["xing4.1-preview"], vision: VISION_MODELS.includes("xing4.1-preview") }),
+    "qwen4-max": modelEntry({ id: "qwen4-max", name: DISPLAY_NAMES["qwen4-max"], rate: "x2.1", vision: VISION_MODELS.includes("qwen4-max") }),
+    "kimi-k3.1-pro": modelEntry({ id: "kimi-k3.1-pro", apiId: "kimi-k3.1-pro-a", name: DISPLAY_NAMES["kimi-k3.1-pro"], rate: "x4.3", vision: VISION_MODELS.includes("kimi-k3.1-pro") }),
   }
 }

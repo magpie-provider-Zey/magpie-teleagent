@@ -117,8 +117,15 @@ function retryHeaders(response) {
   return headers
 }
 
-/** 上游响应 → 客户端 Response */
-export async function toClientResponse(response, requestedModel = "") {
+function cleanBodyHeaders(headers) {
+  const next = new Headers(headers)
+  next.delete("content-length")
+  next.delete("content-encoding")
+  return next
+}
+
+/** 上游响应 → 客户端 Response；stream 是请求里的 stream 标志，content-type 缺失时用它决定 SSE/JSON 改写 */
+export async function toClientResponse(response, requestedModel = "", { stream = false } = {}) {
   const contentType = String(response.headers.get("content-type") ?? "")
 
   if (!response.ok) {
@@ -155,16 +162,14 @@ export async function toClientResponse(response, requestedModel = "") {
   }
 
   if (!requestedModel) {
-    const headers = new Headers(response.headers)
-    headers.delete("content-length")
-    headers.delete("content-encoding")
-    if (/event-stream/i.test(contentType)) {
+    const headers = cleanBodyHeaders(response.headers)
+    if (stream || /event-stream/i.test(contentType)) {
       return new Response(response.body, { status: response.status, headers })
     }
     return new Response(await response.text(), { status: response.status, headers })
   }
 
-  return rewriteModelResponse(response, requestedModel, { wantsStream: /event-stream/i.test(contentType) })
+  return rewriteModelResponse(response, requestedModel, { wantsStream: stream })
 }
 
 function requestedModelOf(body) {
@@ -186,18 +191,26 @@ export async function relayChat({ url, token, identity, body, stream, signal, fe
   const send = () => postChat({ url, token, identity, body, stream, signal, fetchImpl, ...ids })
 
   const response = await send()
-  if (stream || !response.ok) return toClientResponse(response, requestedModel)
+  if (stream || !response.ok) return toClientResponse(response, requestedModel, { stream })
 
   const text = await response.text()
   if (/html/i.test(String(response.headers.get("content-type") ?? "")) || !isEmptyCompletion(text)) {
-    return toClientResponse(new Response(text, { status: response.status, headers: response.headers }), requestedModel)
+    return toClientResponse(
+      new Response(text, { status: response.status, headers: cleanBodyHeaders(response.headers) }),
+      requestedModel,
+      { stream: false },
+    )
   }
 
   const retried = await send()
-  if (!retried.ok) return toClientResponse(retried, requestedModel)
+  if (!retried.ok) return toClientResponse(retried, requestedModel, { stream: false })
   const again = await retried.text()
   if (/html/i.test(String(retried.headers.get("content-type") ?? "")) || !isEmptyCompletion(again)) {
-    return toClientResponse(new Response(again, { status: retried.status, headers: retried.headers }), requestedModel)
+    return toClientResponse(
+      new Response(again, { status: retried.status, headers: cleanBodyHeaders(retried.headers) }),
+      requestedModel,
+      { stream: false },
+    )
   }
   return errorResponse(503, CODES.upstreamUnavailable, "上游连续两次返回空响应，请稍后重试")
 }

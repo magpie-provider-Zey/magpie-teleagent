@@ -50,8 +50,8 @@ test("插件装配：config / 两个登录方式 / 五个 auth 钩子 / provider
   await plugin.config(cfg)
 
   assert.equal(cfg.provider.teleagent.npm, "@ai-sdk/openai-compatible")
-  assert.equal(cfg.provider.teleagent.models["chat-pro"].limit.output, 65_536)
-  assert.equal(cfg.provider.teleagent.models["chat-pro"].limit.context, 400_000)
+  assert.equal(cfg.provider.teleagent.models["chat-pro"].limit, undefined)
+  assert.equal(cfg.provider.teleagent.models["chat-pro"].tag, undefined)
   assert.equal(cfg.provider.teleagent.models["chat-pro"].rate, "x0.6")
   assert.equal(cfg.provider.teleagent.models["chat-pro"].capabilities.toolcall, true)
   assert.equal(cfg.provider.teleagent.models["chat-pro"].capabilities.input.image, true)
@@ -268,6 +268,26 @@ test("completeLogin：user_info 回填账号名/uid/设备身份/exp，业务端
   )
 })
 
+test("completeLogin：账号中心 plan / plan_code 写入 metadata", async () => {
+  const fetchImpl = async (url) => {
+    const target = String(url)
+    if (target.includes("cowork/user_info")) {
+      return jsonResponse({ code: 200, data: { accountId: "acct-plan", accountName: "套餐用户" } })
+    }
+    if (target.includes("userCenter")) {
+      return jsonResponse({
+        code: 200,
+        data: { current_points_balance: "100.00", plan_display_name: "专业版", plan_code: "pro", max_concurrent_tasks: 5 },
+      })
+    }
+    throw new Error("unexpected request: " + target)
+  }
+  const result = await _internal.completeLogin(VECTOR.token, fetchImpl)
+  assert.equal(result.metadata.plan, "专业版")
+  assert.equal(result.metadata.planCode, "pro")
+  assert.equal(result.metadata.maxConcurrentTasks, 5)
+})
+
 test("completeLogin：上游回登录页 HTML → 判成登录失效", async () => {
   const fetchImpl = async () => new Response("<html>login</html>", {
     status: 200,
@@ -290,18 +310,29 @@ test("completeLogin：Web 的非三段 token 也能走 user_info 校验", async 
   assert.equal(result.uid, "acct-web")
 })
 
-test("额度解析：余额是字符串、套餐名透传", async () => {
+test("额度解析：余额是字符串、套餐名与 planCode 透传", async () => {
   const identity = deviceIdentity("acct-123")
   const fetchImpl = async () => jsonResponse({
     code: 200,
-    data: { current_points_balance: "6100.00", plan_display_name: "免费版", welfare_club_enabled: true, max_concurrent_tasks: 3 },
+    data: { current_points_balance: "6100.00", plan_display_name: "免费版", plan_code: "free", welfare_club_enabled: true, max_concurrent_tasks: 3 },
   })
 
   const balance = await fetchPoints({ token: VECTOR.token, identity, fetchImpl })
   assert.equal(balance.balance, 6100)
   assert.equal(balance.plan, "免费版")
+  assert.equal(balance.planCode, "free")
   assert.equal(balance.welfareEnabled, true)
   assert.equal(balance.maxConcurrentTasks, 3)
+
+  const camel = await fetchPoints({
+    token: VECTOR.token,
+    identity,
+    fetchImpl: async () => jsonResponse({
+      code: 200,
+      data: { current_points_balance: 0, plan_display_name: "专业版", planCode: "pro" },
+    }),
+  })
+  assert.equal(camel.planCode, "pro")
 })
 
 test("usage：只返回一条积分窗口（已用/总量）", async () => {
@@ -433,7 +464,7 @@ test("积分明细：三个积分包（含新人礼）→ 真实百分比与到�
   assert.equal(beijingIso(detail.packages[0].effectiveEnd), "2026-11-30T15:59:59.000Z")
 })
 
-test("模型目录：model-options 归一（倍率/默认档/预置窗口）", async () => {
+test("模型目录：model-options 归一（倍率/默认档/仅上游真实上下文与输出）", async () => {
   const identity = deviceIdentity("acct-123")
   const fetchImpl = async () => jsonResponse({
     code: 0,
@@ -441,9 +472,9 @@ test("模型目录：model-options 归一（倍率/默认档/预置窗口）", a
       language: "zh-CN",
       version: "v-hash",
       models: [
-        { model: "chat-pro", display_name: "智能", is_default: true, points_multiplier: "0.6", context_limit: null },
+        { model: "chat-pro", display_name: "智能", is_default: true, points_multiplier: "0.6", context_limit: 600_000, max_tokens: 32_000 },
         { model: "chat-flagship", display_name: "旗舰", points_multiplier: "1.0" },
-        { model: "chat-flash", display_name: "极速", points_multiplier: "0.2" },
+        { model: "chat-flash", display_name: "极速", points_multiplier: "0.2", context_limit: null },
       ],
     },
   })
@@ -451,10 +482,128 @@ test("模型目录：model-options 归一（倍率/默认档/预置窗口）", a
   assert.equal(version, "v-hash")
   assert.deepEqual(Object.keys(models).sort(), ["chat-flagship", "chat-flash", "chat-pro"])
   assert.equal(models["chat-pro"].limit.context, 600_000)
+  assert.equal(models["chat-pro"].limit.output, 32_000)
+  assert.equal(models["chat-pro"].tag, "600K")
   assert.equal(models["chat-pro"].rate, "x0.6")
   assert.equal(models["chat-flagship"].rate, "x1.0")
+  assert.equal(models["chat-flagship"].limit, undefined)
+  assert.equal(models["chat-flagship"].tag, undefined)
+  assert.equal(models["chat-flash"].limit, undefined)
   assert.equal(models["chat-pro"].capabilities.input.image, true)
   assert.equal(models["chat-flagship"].capabilities.input.image, false)
+})
+
+test("provider.models：按账号过滤隐藏/无权限条目，回退剔除显式禁用，缓存区分账号", async () => {
+  const calls = []
+  const fetchImpl = async (_url, init) => {
+    const token = new Headers(init.headers).get("X-Token")
+    calls.push(token)
+    if (token === VECTOR.token) {
+      return jsonResponse({
+        code: 0,
+        data: {
+          version: "v-a",
+          models: [
+            { model: "chat-pro", display_name: "智能", points_multiplier: "0.6" },
+            { model: "chat-flash", display_name: "极速", visible: false },
+          ],
+        },
+      })
+    }
+    return jsonResponse({
+      code: 0,
+      data: {
+        version: "v-b",
+        models: [
+          { model: "chat-flagship", display_name: "旗舰", enabled: false },
+          { model: "qwen4-max", display_name: "Qwen4 Max", points_multiplier: "2.1", visible: false },
+        ],
+      },
+    })
+  }
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const authA = {
+    access: VECTOR.token,
+    uid: "acct-a",
+    metadata: { ...deviceIdentity("acct-a"), accountId: "acct-a", plan: "free" },
+  }
+  const authB = {
+    access: "other-token",
+    uid: "acct-b",
+    metadata: { ...deviceIdentity("acct-b"), accountId: "acct-b", plan: "free" },
+  }
+  const modelsA = await plugin.provider.models(undefined, { auth: authA })
+  assert.deepEqual(Object.keys(modelsA), ["chat-pro"])
+  const modelsB = await plugin.provider.models(undefined, { auth: authB })
+  // 目录全部显式禁用时退回静态兜底，但明确禁用/不可用条目绝不列出
+  assert.deepEqual(Object.keys(modelsB).sort(), ["chat-flash", "chat-pro", "kimi-k3.1-pro", "xing4.1-preview"])
+  assert.equal(modelsB["chat-flagship"], undefined)
+  assert.equal(modelsB["qwen4-max"], undefined)
+  await plugin.provider.models(undefined, { auth: authA })
+  assert.equal(calls.length, 2)
+})
+
+test("loader.fetch：明确禁用/不可用模型本地 400 拒绝，不触发上游 chat fetch（chatHits=0）", async () => {
+  const hits = { catalog: 0, chat: 0 }
+  const fetchImpl = async (url, init) => {
+    const target = String(url)
+    if (target.includes("/api/v1/model-options")) {
+      hits.catalog += 1
+      return jsonResponse({
+        code: 0,
+        data: {
+          version: "v-disabled",
+          models: [
+            { model: "chat-pro", display_name: "智能", visible: false },
+            { model: "chat-flash", display_name: "极速", enabled: "FALSE" },
+            { model: "kimi-k3.1-pro-a", display_name: "Kimi", status: "Disabled" },
+          ],
+        },
+      })
+    }
+    hits.chat += 1
+    return jsonResponse({ model: "chat-pro", choices: [{ message: { role: "assistant", content: "ok" } }] })
+  }
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const auth = {
+    access: VECTOR.token,
+    uid: "acct-disabled",
+    metadata: { ...deviceIdentity("acct-disabled"), accountId: "acct-disabled", plan: "free" },
+  }
+  const catalog = await plugin.provider.models(undefined, { auth })
+  assert.equal(hits.catalog, 1)
+  assert.equal(catalog["chat-pro"], undefined)
+  assert.equal(catalog["chat-flash"], undefined)
+  assert.equal(catalog["kimi-k3.1-pro"], undefined)
+  assert.ok(catalog["chat-flagship"], "未禁用的兜底模型仍列出")
+
+  const loaded = await plugin.auth.loader(async () => auth)
+  for (const model of ["chat-pro", "chat-flash", "kimi-k3.1-pro", "kimi-k3.1-pro-a"]) {
+    for (const stream of [false, true]) {
+      const response = await loaded.fetch(
+        "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions",
+        {
+          method: "POST",
+          body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }], stream }),
+        },
+      )
+      assert.equal(response.status, 400, `${model} stream=${stream}`)
+      const payload = await response.json()
+      assert.equal(payload.error.code, "model_not_found")
+      assert.match(payload.error.message, /禁用|不可用/u)
+    }
+  }
+  assert.equal(hits.chat, 0, "禁用模型不能触发上游 chat fetch")
+
+  const allowed = await loaded.fetch(
+    "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions",
+    {
+      method: "POST",
+      body: JSON.stringify({ model: "chat-flagship", messages: [{ role: "user", content: "hi" }], stream: false }),
+    },
+  )
+  assert.equal(allowed.status, 200)
+  assert.equal(hits.chat, 1)
 })
 
 test("签到文案：「每日可领 N 积分」能读出来，读不到不编", () => {

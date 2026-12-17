@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 0.9.2 — 2026-12-18
+
+- 上下文规则：真实上下文 >= 1,000,000 统一写 `limit.context = 1,000,000`（上游 1,048,576 也归一，前端显示 1M），不写上下文 tag；不满 1M 保留真实值并写 K 值 tag（`400K` / `259K` / `116K` / `40K`），已有同值 K tag 不重复拼接，已有其他 tag 合并为先试 `400K · 原tag`、超 16 字再试紧凑形式并截断原 tag（不拆代理对）。
+- 上下文与输出只写真实值：目录正数 `context_limit`（兼容 `context_length` / `max_input_tokens` 等）才写 `limit.context`；目录正数 `max_output_tokens` / `max_tokens` 等才写 `limit.output`。无上游值时不写 `limit`，去掉未证实的 400K 预置窗口与 65,536 固定输出兜底。
+- 账号可用性过滤：目录条目显式 `visible/enabled/enable/available/access/hidden/disabled/unavailable/status` 或套餐白名单字段时按账号过滤（字段名大小写 / 下划线 / 字符串布尔兼容）；过滤为空只放宽账号/套餐门槛，显式禁用/不可用仍不列出也不被回退放回；loader 对明确禁用/不可用模型本地 400 拒绝（不发上游 `chat fetch`）；目录缓存键含账号标识与套餐元数据（`plan` / `planCode` / `plan_code`）。账号侧 `plan_code` / `planCode` / `plan` 写入与匹配有测试；真实上游无权限字段样本的限制写入 README。
+- 嗅探：仅把含 JSON `data` 事件或 `data: [DONE]` 的 body 当 SSE；纯文本 `id: 42` / `: note` / `event: ping` / `retry: 3` 原样透传，不追加换行或 `[DONE]`。
+- 回显：JSON 与 SSE 的响应 `model` 无条件改写为请求的公开 id（未知 raw id 与真实换模型也改写，`usage` 不改动）；流式请求收到非 SSE JSON（`content-type` 缺失或 `text/plain`）时嗅探首块按 JSON 改写；多行 `data:` 合并改写后不多出空行；改写时清理旧 `content-length` / `content-encoding`。
+- 移除模型条目无条件添加的 `reasoning` 与 `variants`（宿主未传 `x-magpie-effort`，档位不生效）。
+- 验证：`node --test` 72 项通过；`npm run check` 通过。
+
 ## 0.9.1 — 2026-12-17
 
 - 公开模型 id `kimi-k3.1-pro` 对应上游 raw `kimi-k3.1-pro-a`，显示名 `Kimi K3.1 Pro`，不再显露 A 后缀；请求发出前映射回 raw，响应回显归一为公开 id。

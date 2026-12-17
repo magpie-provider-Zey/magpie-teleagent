@@ -1,11 +1,11 @@
 {
   "package": "magpie-teleagent",
-  "name": "magpie-TeleAgent",
+  "name": "TeleAgent 星辰智能体",
   "providers": [
     "teleagent"
   ],
   "summary": {
-    "en": "magpie-TeleAgent: brings TeleAgent (China Telecom TeleAI) into magpie.",
-    "zh": "magpie-TeleAgent：把 TeleAgent（星辰超级智能体，中国电信天翼 AI）接进 magpie。"
+    "en": "TeleAgent 星辰智能体: brings TeleAgent (China Telecom TeleAI) into magpie.",
+    "zh": "TeleAgent 星辰智能体：把 TeleAgent（中国电信天翼 AI）接进 magpie。"
   }
 }

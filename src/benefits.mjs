@@ -28,6 +28,7 @@ export async function fetchPoints({ token, identity, fetchImpl = fetch }) {
   return {
     balance: toNumber(data?.current_points_balance),
     plan: String(data?.plan_display_name ?? "").trim(),
+    planCode: String(data?.plan_code || data?.planCode || "").trim(),
     maxConcurrentTasks: toNumber(data?.max_concurrent_tasks),
     welfareEnabled: data?.welfare_club_enabled === true,
   }
