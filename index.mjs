@@ -39,7 +39,7 @@ import {
   isClaimable,
 } from "./src/benefits.mjs"
 import { accountPlanKeys, fetchCatalog, isUnavailableModel } from "./src/catalog.mjs"
-import { createCooldownGate } from "./src/cooldown.mjs"
+import { createCooldownGate, createRateLimiter, holdConcurrencyUntilDone } from "./src/cooldown.mjs"
 import { chatSignal, errorToResponse, modelsResponse, relayChat, sanitizeChatBody } from "./src/relay.mjs"
 import { chromiumLogin, findBrowser } from "./src/browser.mjs"
 
@@ -132,11 +132,13 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
   const defaultEffort = ["low", "high", "max"].includes(String(options?.reasoningEffort ?? ""))
     ? String(options.reasoningEffort)
     : ""
+  const rateLimitOptions = options?.rateLimit && typeof options.rateLimit === "object" ? options.rateLimit : undefined
 
   const usageCache = new Map()
   const catalogCache = new Map()
   const unavailableByAccount = new Map()
   const cooldown = createCooldownGate()
+  const rateLimiter = createRateLimiter(rateLimitOptions)
   const checkinInFlight = new Map()
   // 账号的并发上限：默认 3，取到账号值就更新（Magpie 通过 getter 读）
   let maxConcurrency = DEFAULT_MAX_CONCURRENCY
@@ -392,16 +394,42 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
                   { "Retry-After": String(seconds) },
                 )
               }
-              const response = await relayChat({
-                url,
-                token: fresh.access,
-                identity: identityOfAuth(fresh),
-                body,
-                stream: payload?.stream === true,
-                signal: chatSignal(init?.signal ?? request?.signal),
-                fetchImpl,
-              })
+              const ticket = rateLimiter.acquire(account)
+              if (!ticket.ok) {
+                const seconds = Math.max(1, Math.ceil((ticket.retryAfterMs ?? 1000) / 1000))
+                const message = ticket.reason === "circuit_open"
+                  ? `TeleAgent 连续鉴权失败已熔断，请约 ${seconds} 秒后重试`
+                  : ticket.reason === "concurrency"
+                    ? `TeleAgent 并发已达上限（${rateLimiter.limits.maxConcurrent}），请稍后重试`
+                    : `TeleAgent 请求过于频繁（每分钟 ${rateLimiter.limits.maxPerMinute} 次），请约 ${seconds} 秒后重试`
+                return errorResponse(
+                  429,
+                  CODES.rateLimited,
+                  message,
+                  { "Retry-After": String(seconds) },
+                )
+              }
+              let response
+              try {
+                response = await relayChat({
+                  url,
+                  token: fresh.access,
+                  identity: identityOfAuth(fresh),
+                  body,
+                  stream: payload?.stream === true,
+                  signal: chatSignal(init?.signal ?? request?.signal),
+                  fetchImpl,
+                })
+              } catch (error) {
+                rateLimiter.release(account)
+                throw error
+              }
               cooldown.observe(account, response)
+              rateLimiter.observe(account, response)
+              if (payload?.stream === true && response.ok && response.body) {
+                return holdConcurrencyUntilDone(response, () => rateLimiter.release(account))
+              }
+              rateLimiter.release(account)
               return response
             } catch (error) {
               return errorToResponse(error)

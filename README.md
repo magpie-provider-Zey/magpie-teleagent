@@ -6,7 +6,7 @@
 
 ### 天翼 AI 账号登录、superagent-auth-v1 签名、模型目录、思考档位、积分余额、每日签到与自动续期。
 
-[![version](https://img.shields.io/badge/version-0.9.2-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.9.3-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-catalog-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
@@ -69,6 +69,7 @@ Token 与续期：
 - 单轮超时 10 分钟（600 秒）；流式 SSE 原生透传，非流式空响应自动重试一次（复用同一条消息/会话 id，但重新签名 nonce）。
 - 响应回显归一：JSON 与 SSE 的响应 `model` 无条件改写为请求的公开 id（未知 raw id 与真实换模型也改写，`usage` 不改动）；缺 `model` 或 `model` 非字符串的聊天完成响应补写请求公开 id，错误对象不补写；纯文本原样透传；改写后移除旧的 `content-length` / `content-encoding` 头。
 - 429 冷却：解析上游 `Retry-After`、`retry-after-ms` 或 HTTP 日期，冷却期内本地返回 429 + `Retry-After`，不再打上游；2xx/3xx 清除冷却。
+- 请求限速：按账号限制并发 2、每分钟 20 次，超限本地返回 429（`rate_limited`，带 `Retry-After`）；流式请求的并发名额在响应体读完或取消后才释放，非流式与错误响应在拿到响应后释放。同一账号连续 3 次真实鉴权失败（401 且不带 `X-Magpie-Sign-In: kept`，不含签名错误）熔断 10 分钟，熔断期内本地返回 429；其他状态码清零失败计数；403 套餐/额度与签名错误不计入。阈值与时长可通过插件选项 `rateLimit` 覆盖。
 - 上游 HTML 错误页、业务 429、502 等不再误判为登录失效；非 401 错误按状态码映射并保留上游 message。
 
 ## 积分、签到与用量

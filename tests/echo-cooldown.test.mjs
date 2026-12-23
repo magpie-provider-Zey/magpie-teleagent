@@ -6,7 +6,7 @@ import { join } from "node:path"
 
 import { TeleAgentPlugin } from "../index.mjs"
 import { deviceIdentity, readDesktopDeviceMeta } from "../src/auth.mjs"
-import { createCooldownGate, parseRetryAfterMs } from "../src/cooldown.mjs"
+import { createCooldownGate, createRateLimiter, parseRetryAfterMs } from "../src/cooldown.mjs"
 import { publicModelIdOf, rewriteJsonText, rewriteSsePayload, rewriteSseText } from "../src/echo-model.mjs"
 import { sanitizeChatBody } from "../src/relay.mjs"
 
@@ -454,6 +454,230 @@ test("business：429 / 502 HTML 不再伪装成登录失效", async () => {
   assert.ok(result502.error)
   assert.doesNotMatch(result502.error, /登录已失效/u)
   assert.ok(identity)
+})
+
+test("rateLimiter：并发上限、每分钟频率与连续 3 次真实 401 熔断 10 分钟", () => {
+  let now = 1_000_000
+  const limiter = createRateLimiter({
+    now: () => now,
+    maxConcurrent: 2,
+    maxPerMinute: 3,
+    windowMs: 60_000,
+    authFailureThreshold: 3,
+    authFailureBreakMs: 600_000,
+  })
+  // 并发 2 通过，第 3 个被拒
+  assert.equal(limiter.acquire("a").ok, true)
+  assert.equal(limiter.acquire("a").ok, true)
+  assert.equal(limiter.acquire("a").reason, "concurrency")
+  limiter.release("a")
+  limiter.release("a")
+
+  // 频率窗口：窗口内 3 次后第 4 次被拒，时间前移后恢复
+  now += 60_001
+  assert.equal(limiter.acquire("a").ok, true)
+  limiter.release("a")
+  assert.equal(limiter.acquire("a").ok, true)
+  limiter.release("a")
+  assert.equal(limiter.acquire("a").ok, true)
+  limiter.release("a")
+  assert.equal(limiter.acquire("a").reason, "rate")
+  now += 60_001
+  assert.equal(limiter.acquire("a").ok, true)
+  limiter.release("a")
+
+  // 连续两次真实 401 不熔断，第三次触发 10 分钟熔断
+  assert.equal(limiter.observe("a", new Response("", { status: 401 })), 0)
+  assert.equal(limiter.observe("a", new Response("", { status: 401 })), 0)
+  assert.equal(limiter.observe("a", new Response("", { status: 200 })), 0) // 200 清零失败计数
+  assert.equal(limiter.observe("a", new Response("", { status: 401 })), 0)
+  assert.equal(limiter.observe("a", new Response("", { status: 401 })), 0)
+  assert.equal(limiter.observe("a", new Response("", { status: 401 })), 600_000)
+  const blocked = limiter.acquire("a")
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.reason, "circuit_open")
+  assert.equal(blocked.retryAfterMs, 600_000)
+  now += 600_001
+  assert.equal(limiter.acquire("a").ok, true)
+  limiter.release("a")
+
+  // 403、带 X-Magpie-Sign-In: kept 的签名错误/套餐错误都不计入；
+  // 它们夹在两次真实 401 中间也不推进熔断
+  const kept401 = new Response("", { status: 401, headers: { "X-Magpie-Sign-In": "kept" } })
+  const kept403 = new Response("", { status: 403, headers: { "X-Magpie-Sign-In": "kept" } })
+  assert.equal(limiter.observe("b", new Response("", { status: 401 })), 0)
+  assert.equal(limiter.observe("b", new Response("", { status: 403 })), 0)
+  assert.equal(limiter.observe("b", kept401), 0)
+  assert.equal(limiter.observe("b", kept403), 0)
+  assert.equal(limiter.observe("b", new Response("", { status: 401 })), 0)
+  assert.equal(limiter.acquire("b").ok, true) // 两次真实 401 没到阈值，仍可进入
+  limiter.release("b")
+  // 带 kept 的 401 连续三次也不触发熔断
+  assert.equal(limiter.observe("c", kept401), 0)
+  assert.equal(limiter.observe("c", kept401), 0)
+  assert.equal(limiter.observe("c", kept401), 0)
+  assert.equal(limiter.acquire("c").ok, true)
+  limiter.release("c")
+})
+
+test("loader：超过并发上限返回本地 429，不撞上游", async () => {
+  let calls = 0
+  const gates = []
+  const fetchImpl = async () => {
+    calls += 1
+    if (calls <= 2) await new Promise((resolve) => gates.push(resolve))
+    return jsonResponse({ model: "chat-flash", choices: [{ message: { role: "assistant", content: "ok" } }] })
+  }
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const loaded = await plugin.auth.loader(async () => AUTH())
+  const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
+  const first = loaded.fetch(URL_CHAT, { method: "POST", body })
+  const second = loaded.fetch(URL_CHAT, { method: "POST", body })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(calls, 2)
+  // 两个请求都还在途，第三个本地 429
+  const third = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(third.status, 429)
+  assert.equal((await third.json()).error.code, "rate_limited")
+  assert.equal(calls, 2)
+  for (const release of gates) release()
+  assert.equal((await first).status, 200)
+  assert.equal((await second).status, 200)
+  // 释放后可以继续请求
+  const after = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(after.status, 200)
+})
+
+test("loader：每分钟超过 20 次返回本地 429", async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    return jsonResponse({ model: "chat-flash", choices: [{ message: { role: "assistant", content: "ok" } }] })
+  }
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const loaded = await plugin.auth.loader(async () => AUTH())
+  const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
+  for (let i = 0; i < 20; i += 1) {
+    const response = await loaded.fetch(URL_CHAT, { method: "POST", body })
+    assert.equal(response.status, 200)
+  }
+  const blocked = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(blocked.status, 429)
+  assert.equal((await blocked.json()).error.code, "rate_limited")
+  assert.ok(Number(blocked.headers.get("retry-after")) >= 1)
+  assert.equal(calls, 20)
+})
+
+test("loader：连续 3 次 401/403 熔断 10 分钟，冷却期内本地 429 不再打上游", async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    return jsonResponse({ message: "unauthorized" }, 401)
+  }
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const loaded = await plugin.auth.loader(async () => AUTH())
+  const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
+  for (let i = 0; i < 3; i += 1) {
+    const response = await loaded.fetch(URL_CHAT, { method: "POST", body })
+    assert.equal(response.status, 401)
+  }
+  const blocked = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(blocked.status, 429)
+  assert.equal((await blocked.json()).error.code, "rate_limited")
+  assert.equal(blocked.headers.get("retry-after"), "600")
+  assert.equal(calls, 3)
+})
+
+test("loader：熔断阈值与时长可通过选项覆盖", async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    return jsonResponse({ message: "unauthorized" }, 401)
+  }
+  const plugin = await TeleAgentPlugin({}, {
+    fetch: fetchImpl,
+    rateLimit: { authFailureThreshold: 2, authFailureBreakMs: 20, maxPerMinute: 100 },
+  })
+  const loaded = await plugin.auth.loader(async () => AUTH())
+  const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
+  assert.equal((await loaded.fetch(URL_CHAT, { method: "POST", body })).status, 401)
+  assert.equal((await loaded.fetch(URL_CHAT, { method: "POST", body })).status, 401)
+  const blocked = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(blocked.status, 429)
+  assert.equal(calls, 2)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal((await loaded.fetch(URL_CHAT, { method: "POST", body })).status, 401)
+  assert.equal(calls, 3)
+})
+
+test("loader：403 套餐/额度与签名错误不触发熔断", async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    return jsonResponse({ message: "quota" }, 403)
+  }
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const loaded = await plugin.auth.loader(async () => AUTH())
+  const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
+  for (let i = 0; i < 4; i += 1) {
+    const response = await loaded.fetch(URL_CHAT, { method: "POST", body })
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get("x-magpie-sign-in"), "kept")
+  }
+  assert.equal(calls, 4)
+  const signing = await TeleAgentPlugin({}, {
+    fetch: async () => jsonResponse({ code: "40301", message: "sign mismatch" }, 403),
+  })
+  const signingLoaded = await signing.auth.loader(async () => AUTH())
+  for (let i = 0; i < 4; i += 1) {
+    const response = await signingLoaded.fetch(URL_CHAT, { method: "POST", body })
+    assert.equal(response.status, 401)
+    assert.equal(response.headers.get("x-magpie-sign-in"), "kept")
+  }
+})
+
+test("loader：流式请求的并发名额在响应体读完前不释放", async () => {
+  const closers = []
+  const fetchImpl = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"model":"chat-flash","choices":[]}\n\n'))
+      closers.push(() => {
+        controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"))
+        controller.close()
+      })
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } })
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl, rateLimit: { maxPerMinute: 100 } })
+  const loaded = await plugin.auth.loader(async () => AUTH())
+  const body = JSON.stringify({ model: "chat-flash", messages: [], stream: true })
+  const first = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(first.status, 200)
+  // 流还没读完，再开一条：仍可进（上限 2），下一条被拒
+  const second = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(second.status, 200)
+  const third = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(third.status, 429)
+  assert.equal((await third.json()).error.code, "rate_limited")
+  // 读完第一条的 body 后释放名额，可以再发
+  const reader = first.body.getReader()
+  let text = ""
+  const keepReading = (async () => {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += new TextDecoder().decode(value)
+    }
+  })()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  closers[0]()
+  await keepReading
+  assert.ok(text.includes("[DONE]"))
+  const fourth = await loaded.fetch(URL_CHAT, { method: "POST", body })
+  assert.equal(fourth.status, 200)
+  // 清理剩余流
+  for (const close of closers.slice(1)) close()
+  await second.body.cancel().catch(() => {})
+  await fourth.body.cancel().catch(() => {})
 })
 
 test("桌面 device-meta：优先 users/<owner>/app-auth/device-meta.json，兼容旧根路径", () => {
