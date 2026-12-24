@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## Unreleased
+
+- 上游繁忙（503）原地重试：最多 5 次（退避 300/700/1500/3000/5000ms），覆盖流式/非流式，复用消息/会话 id 并重新签名；5 次用尽才把上游 503 原文交给 agent。401/403/429/500 不在此重试。可用 `busyRetry: { count, delaysMs }` 覆盖。
+- WSL 直接读宿主 Windows 客户端数据：自动定位 `/mnt/c/Users/<用户>/.local/share/TeleAgent`，DPAPI 主密钥经 `powershell.exe` 解出（与 Windows 客户端同一 CurrentUser 作用域），无需后台复制镜像；可用 `TELEAGENT_WIN_USERS` / `TELEAGENT_WIN_ROOT` / `TELEAGENT_POWERSHELL` 覆盖。
+- 验证：`node --test` 86 项通过；`npm run check` 通过。
+
 ## 0.9.3 — 2026-12-23
 
 - 请求限速：按账号限制并发 2、每分钟 20 次，超限本地返回 429（`rate_limited`，带 `Retry-After`），不打上游；流式请求的并发名额在响应体读完或取消后才释放，非流式与错误响应在拿到响应或异常时释放。

@@ -9,15 +9,19 @@ import {
   accountKey,
   deviceIdentity,
   identityOfAuth,
+  isWsl,
   jwtPayload,
   jwtParts,
   readDesktopContextLength,
   DEFAULT_CONTEXT_LENGTH,
+  teleagentDataRoot,
   tokenExpiresAt,
+  windowsDataRootFromWsl,
   decryptLocalValue,
   decryptSafeStorage,
   decryptSafeStorageCbc,
   importLocalToken,
+  readDesktopDeviceMeta,
   readMasterKey,
   tokenFromRecord,
 } from "../src/auth.mjs"
@@ -771,6 +775,59 @@ test("本机导入：Local State 主密钥 + token.json（临时目录，DPAPI �
     assert.equal(importLocalToken({ root, dpapi: fakeDpapi }), VECTOR.token)
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("本机导入：WSL 直接读挂载盘上的 Windows 数据根（自动定位 + Windows 方式解 DPAPI）", () => {
+  const usersDir = mkdtempSync(join(tmpdir(), "teleagent-wsl-users-"))
+  const root = join(usersDir, "winuser", ".local", "share", "TeleAgent")
+  try {
+    const key = Buffer.alloc(32, 5)
+    const wrapped = Buffer.concat([Buffer.from("DPAPI"), key])
+    mkdirSync(join(root, "users", "owner-1", "app-auth"), { recursive: true })
+    writeFileSync(join(root, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: wrapped.toString("base64") } }))
+    writeFileSync(join(root, "current-owner.json"), JSON.stringify({ ownerDir: "owner-1" }))
+
+    const nonce = Buffer.alloc(12, 3)
+    const cipher = createCipheriv("aes-256-gcm", key, nonce)
+    const ciphertext = Buffer.concat([cipher.update(VECTOR.token), cipher.final()])
+    const blob = Buffer.concat([Buffer.from("v10"), nonce, ciphertext, cipher.getAuthTag()])
+    writeFileSync(
+      join(root, "users", "owner-1", "app-auth", "token.json"),
+      JSON.stringify({ encrypted: true, encryptedToken: blob.toString("base64") }),
+    )
+    mkdirSync(join(root, "app-auth"), { recursive: true })
+    writeFileSync(join(root, "app-auth", "device-meta.json"), JSON.stringify({ deviceId: "dev-1", installId: "ins-1" }))
+
+    const wslKernel = "5.15.153.1-microsoft-standard-WSL2"
+    const env = { TELEAGENT_WIN_USERS: usersDir }
+
+    // WSL：数据根自动指向 /mnt/c/Users/<user>/.local/share/TeleAgent 那种结构
+    assert.equal(isWsl({ kernel: wslKernel }), true)
+    assert.equal(isWsl({ kernel: "6.8.0-generic" }), false)
+    const winRoot = windowsDataRootFromWsl({ env, kernel: wslKernel })
+    assert.equal(winRoot, root)
+    assert.equal(teleagentDataRoot(env, { kernel: wslKernel }), root)
+    // 非 WSL：不碰挂载盘
+    assert.equal(windowsDataRootFromWsl({ env, kernel: "6.8.0-generic" }), undefined)
+    // 显式 TELEAI_DATA_ROOT / TELEAGENT_DATA_DIR 优先
+    assert.equal(teleagentDataRoot({ ...env, TELEAGENT_DATA_DIR: "/custom" }, { kernel: wslKernel }), "/custom")
+
+    // WSL 下平台是 linux，但密钥是 Windows DPAPI 保护的 → 应走 DPAPI 路径（注入假实现验证）
+    const fakeDpapi = (input) => {
+      assert.deepEqual(input, key)
+      return key
+    }
+    assert.equal(importLocalToken({ root, platform: "linux", kernel: wslKernel, dpapi: fakeDpapi }), VECTOR.token)
+    assert.deepEqual(readDesktopDeviceMeta({ root }), { deviceId: "dev-1", installId: "ins-1" })
+
+    // 非 WSL 的 Linux 仍走 Linux 的 safeStorage 分支（没有 local-key 时会失败，不该误走 DPAPI）
+    assert.throws(
+      () => importLocalToken({ root, platform: "linux", kernel: "6.8.0-generic", dpapi: fakeDpapi }),
+      /没有可导入的登录态/,
+    )
+  } finally {
+    rmSync(usersDir, { recursive: true, force: true })
   }
 })
 

@@ -54,6 +54,9 @@
 1. **天翼账号浏览器登录**：插件启动临时 Chrome/Edge，用 CDP 读取 `operationToken`，不复制用户数据目录；登录页由官方入口完成。
 2. **从本机 TeleAgent 客户端导入**：只读一次；Windows 读取 DPAPI 加密的客户端记录，macOS 使用钥匙串 / safeStorage，Linux 使用 libsecret / local-key；支持新旧客户端文件路径与 `device-meta.json`（用户目录优先，兼容旧根目录路径）。
 
+   **WSL**：插件运行在 WSL 时（Linux 内核）会自动定位宿主 Windows 的数据根，默认扫 `/mnt/c/Users/<用户>/.local/share/TeleAgent`（也可用 `TELEAGENT_WIN_USERS` 指定 `/mnt/c/Users`，或 `TELEAGENT_WIN_ROOT` 直接给目录）。凭据文件的 DPAPI 主密钥通过 `powershell.exe`（Windows 互操作，默认 `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`，可用 `TELEAGENT_POWERSHELL` 覆盖）解出——和 Windows 客户端同一个 CurrentUser 作用域，不需要把 Windows 侧文件复制到 WSL。显式设置的 `TELEAI_DATA_ROOT` / `TELEAGENT_DATA_DIR` 仍优先于自动定位。
+
+
 Token 与续期：
 
 - 续期端点 `POST /cowork/auth/token-refresh`（空 body）；按 token TTL 的一半提前续期（上限 24 小时、最少 1 分钟），默认按 7 天估算。
@@ -67,6 +70,7 @@ Token 与续期：
 - 请求体只保留上游接受的字段：`model`、`messages`、`stream`、`temperature`、`top_p`、`max_tokens`、`tools`、`tool_choice`、`reasoning_effort`；`max_completion_tokens` 改名为 `max_tokens`，超过 65,536 会封顶。
 - 思考档位：`reasoning_effort` 只接受 `low / high / max`；`medium / minimal / none / auto` 会被上游拒绝；插件可由设置传入默认档位，请求显式值优先。模型条目不额外声明 `reasoning` / `variants`。
 - 单轮超时 10 分钟（600 秒）；流式 SSE 原生透传，非流式空响应自动重试一次（复用同一条消息/会话 id，但重新签名 nonce）。
+- 上游繁忙（503，常见响应「模型服务繁忙，请稍后或切换模型重试」）时原地重试最多 5 次，退避 300/700/1500/3000/5000ms，覆盖流式与非流式（复用同一条消息/会话 id，每次重新签名 nonce）。官方桌面端同样会快速重试 5 次；5 次耗尽才把上游 503 原文交给 agent。401/403/429/500 不在这里重试（429 由冷却机制管）。可用插件选项 `busyRetry: { count, delaysMs }` 覆盖（count 封顶 10）。
 - 响应回显归一：JSON 与 SSE 的响应 `model` 无条件改写为请求的公开 id（未知 raw id 与真实换模型也改写，`usage` 不改动）；缺 `model` 或 `model` 非字符串的聊天完成响应补写请求公开 id，错误对象不补写；纯文本原样透传；改写后移除旧的 `content-length` / `content-encoding` 头。
 - 429 冷却：解析上游 `Retry-After`、`retry-after-ms` 或 HTTP 日期，冷却期内本地返回 429 + `Retry-After`，不再打上游；2xx/3xx 清除冷却。
 - 请求限速：按账号限制并发 2、每分钟 20 次，超限本地返回 429（`rate_limited`，带 `Retry-After`）；流式请求的并发名额在响应体读完或取消后才释放，非流式与错误响应在拿到响应后释放。同一账号连续 3 次真实鉴权失败（401 且不带 `X-Magpie-Sign-In: kept`，不含签名错误）熔断 10 分钟，熔断期内本地返回 429；其他状态码清零失败计数；403 套餐/额度与签名错误不计入。阈值与时长可通过插件选项 `rateLimit` 覆盖。

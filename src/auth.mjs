@@ -2,8 +2,8 @@
 
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto"
 import { execFileSync } from "node:child_process"
-import { readFileSync, readdirSync, statSync } from "node:fs"
-import { homedir } from "node:os"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { homedir, release } from "node:os"
 import { join } from "node:path"
 
 import { ApiError, CODES } from "./errors.mjs"
@@ -78,14 +78,57 @@ export function identityOfAuth(auth) {
 
 /* ────────────────────────────── 本机导入 ────────────────────────────── */
 
-export function teleagentDataRoot(env = process.env) {
+/**
+ * WSL 检测：内核带 Microsoft / WSL 标记，或挂载里能看到 /mnt/c。
+ * 用 process.release / os.release 比只认平台靠谱：WSL 里 platform 还是 linux。
+ */
+export function isWsl({ kernel = release() } = {}) {
+  return /microsoft|wsl/iu.test(String(kernel ?? ""))
+}
+
+/** Windows 用户目录里 TeleAgent 的数据根（WSL 挂载时为 /mnt/c/...；Windows 直跑为 C:\...） */
+export function windowsTeleagentDataDir(userName, { usersDir = "C:\\Users" } = {}) {
+  return join(usersDir, userName, ".local", "share", "TeleAgent")
+}
+
+/** 从 WSL 读 Windows 侧 TeleAgent 数据根（只在 WSL 且目录存在时给值） */
+export function windowsDataRootFromWsl({ env = process.env, kernel = release(), exists = existsSync } = {}) {
+  if (!isWsl({ kernel })) return undefined
+  const override = String(env.TELEAGENT_WIN_ROOT ?? "").trim()
+  if (override) return exists(join(override, "Local State")) ? override : undefined
+  const usersDir = String(env.TELEAGENT_WIN_USERS ?? "/mnt/c/Users")
+  let names = []
+  try {
+    names = readdirSync(usersDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name)
+      .filter((name) => !["Public", "Default", "Default User", "All Users"].includes(name))
+  } catch {}
+  for (const name of names) {
+    const root = windowsTeleagentDataDir(name, { usersDir })
+    if (exists(join(root, "Local State"))) return root
+  }
+  return undefined
+}
+
+export function teleagentDataRoot(env = process.env, { kernel = release() } = {}) {
   // 桌面端把 Electron 的 userData 指到 TELEAI_DATA_ROOT；引擎侧叫 TELEAGENT_DATA_DIR。
   // 两者都没有时，3.0.1 在所有平台都用 ~/.local/share/TeleAgent。
-  return (
+  const explicit =
     String(env.TELEAI_DATA_ROOT ?? "").trim()
     || String(env.TELEAGENT_DATA_DIR ?? "").trim()
-    || join(homedir(), ".local", "share", "TeleAgent")
-  )
+  if (explicit) return explicit
+
+  // WSL：Linux 路径 ~/.local/share/TeleAgent 默认没有桌面端数据（或被镜像脚本占用），
+  // 直接从挂载盘读 Windows 侧的 official data root，省掉后台复制。
+  const winRoot = windowsDataRootFromWsl({ env, kernel })
+  if (winRoot) return winRoot
+
+  // Windows 原生：3.0.1 同样写 ~/.local/share/TeleAgent（即 %USERPROFILE%\.local\share\TeleAgent）
+  if (process.platform === "win32") {
+    return windowsTeleagentDataDir(env.USERNAME || env.USER || "")
+  }
+  return join(homedir(), ".local", "share", "TeleAgent")
 }
 
 function readJson(path) {
@@ -105,8 +148,10 @@ function mtime(path) {
 }
 
 /** DPAPI 只保护 safeStorage 主密钥；token 本身是 AES-256-GCM */
-export function dpapiUnprotect(blob) {
-  if (process.platform !== "win32") {
+export function dpapiUnprotect(blob, { kernel = release(), env = process.env } = {}) {
+  const isWindows = process.platform === "win32"
+  const wsl = !isWindows && isWsl({ kernel })
+  if (!isWindows && !wsl) {
     throw new Error("DPAPI 只在 Windows 上可用")
   }
   const script = [
@@ -115,7 +160,14 @@ export function dpapiUnprotect(blob) {
     "$u=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser');",
     "[Convert]::ToBase64String($u)",
   ].join(" ")
-  const out = execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
+  // WSL 里没有 powershell，只有互操作才有的 powershell.exe（走 Windows 的 CurrentUser）
+  const powershellPath = isWindows
+    ? "powershell"
+    : String(env.TELEAGENT_POWERSHELL ?? "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+  if (!isWindows && !existsSync(powershellPath)) {
+    throw new Error("WSL 里找不到 powershell.exe（Windows 互操作关闭？）：" + powershellPath)
+  }
+  const out = execFileSync(powershellPath, ["-NoProfile", "-NonInteractive", "-Command", script], {
     input: blob.toString("base64"),
     encoding: "utf8",
     timeout: 20_000,
@@ -299,6 +351,7 @@ export function importLocalToken({
   dpapi,
   platform = process.platform,
   password,
+  kernel = release(),
 } = {}) {
   // 有 current-owner 时只认当前账号；没写时才扫描其余账号
   const owner = readJson(join(root, "current-owner.json"))?.ownerDir
@@ -327,8 +380,11 @@ export function importLocalToken({
       }
 
       if (!safeStorageDecrypt) {
-        if (platform === "win32") {
-          const key = readMasterKey(root, dpapi ? { dpapi } : {})
+        if (platform === "win32" || (platform === "linux" && isWsl({ kernel }))) {
+          // WSL 读的是 Windows 客户端文件：密钥是 Windows DPAPI 保护的，解也用 Windows
+          const key = platform === "win32"
+            ? readMasterKey(root, dpapi ? { dpapi } : {})
+            : readMasterKey(root, dpapi ? { dpapi } : { dpapi: (blob) => dpapiUnprotect(blob, { kernel }) })
           safeStorageDecrypt = (blob) => decryptSafeStorage(blob, key)
         } else if (platform === "darwin") {
           const pw = password ?? macSafeStoragePassword()
