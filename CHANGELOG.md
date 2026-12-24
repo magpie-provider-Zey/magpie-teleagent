@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.9.4 — 2026-12-24
+
+- 模型能力位改读实时目录：目录条目现在带 `capabilities.input.image`（布尔或字符串布尔），优先用它决定 `vision` / `attachment`；缺该字段时才回退静态 `VISION_MODELS`。静态兜底同步为目录值（`qwen4-max` / `kimi-k3.1-pro-a` / `deepseek-v4.1-flash-1214-53zmyk` 为 true；`chat-pro` / `chat-flagship` / `chat-flash` / `xing4.1-preview` 为 false，覆盖 2026-11-11 旧探测）。
+- 上下文与输出支持对象形态 `context_limit`：`{ input, output, context }` 取 `context` / `output`（缺 `context` 时 `input + output`）；`xing4.1-preview` 1,024,000 归一 1,000,000、输出 128,000，`qwen4-max` / `kimi-k3.1-pro` / `deepseek-v4.1-flash-1214-53zmyk` 上下文 1,000,000、输出 65,536。
+- 兜底表同步到 7 个模型与实时目录倍率（`chat-pro` x0.3、`chat-flash` x0.1、`qwen4-max` x1.7、`kimi-k3.1-pro` x2.3、新增 `deepseek-v4.1-flash-1214-53zmyk` x0.4，显示名 `DeepSeek V4.1 Flash 1214 · 53zmyk`）。
+- 上游报错归属：上游非 2xx（含 429 / 404 / 400 / 403）、HTML 错误页与连续空响应 503 带 `x-magpie-error-model` 头（实际发往上游的模型 id，公开 id 会映射回 raw）及 JSON 顶层 / `error.model`。
+- 文档：去掉「目录只暴露 chat-* 别名」「不支持指定 DeepSeek V4.1 Flash 1214」过时结论；说明目录新字段与错误归属。
+- 验证：`node --test` 82 项通过；`npm run check` 通过；实时目录 GET 200。经 3426 实发 chat 被上游 `401 current user is banned` 挡住（账号状态，非模型 id 问题），chat / vision 实发未验证。
+
 ## 0.9.3 — 2026-12-23
 
 - 请求限速：按账号限制并发 2、每分钟 20 次，超限本地返回 429（`rate_limited`，带 `Retry-After`），不打上游；流式请求的并发名额在响应体读完或取消后才释放，非流式与错误响应在拿到响应或异常时释放。
