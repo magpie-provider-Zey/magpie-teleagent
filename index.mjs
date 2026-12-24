@@ -40,7 +40,7 @@ import {
 } from "./src/benefits.mjs"
 import { accountPlanKeys, fetchCatalog, isUnavailableModel } from "./src/catalog.mjs"
 import { createCooldownGate, createRateLimiter, holdConcurrencyUntilDone } from "./src/cooldown.mjs"
-import { chatSignal, errorToResponse, modelsResponse, relayChat, sanitizeChatBody } from "./src/relay.mjs"
+import { chatSignal, errorToResponse, modelsResponse, relayChat, sanitizeChatBody, busyRetryConfig } from "./src/relay.mjs"
 import { chromiumLogin, findBrowser } from "./src/browser.mjs"
 
 const USAGE_TTL = 60_000
@@ -133,6 +133,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
     ? String(options.reasoningEffort)
     : ""
   const rateLimitOptions = options?.rateLimit && typeof options.rateLimit === "object" ? options.rateLimit : undefined
+  const busyRetry = busyRetryConfig(options?.busyRetry)
 
   const usageCache = new Map()
   const catalogCache = new Map()
@@ -419,6 +420,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
                   stream: payload?.stream === true,
                   signal: chatSignal(init?.signal ?? request?.signal),
                   fetchImpl,
+                  busyRetry,
                 })
               } catch (error) {
                 rateLimiter.release(account)

@@ -181,8 +181,49 @@ function requestedModelOf(body) {
   }
 }
 
-/** 整轮对话：非流式空响应重试一次；每次尝试重签 nonce/时间戳；流式透传并归一已知回声 */
-export async function relayChat({ url, token, identity, body, stream, signal, fetchImpl = fetch }) {
+/**
+ * 繁忙（503）时是否值得原地再问一次。429 由 cooldown 管，这里只看上游忙。
+ * 判断只看状态码与响应体：排队/繁忙是常见短时状态，而签名错、鉴权错、额度错（401/403/429）
+ * 都不该在这里重试（重试也不会好，反而把账号打爆）。
+ */
+export function isBusyStatus(status) {
+  return Number(status) === 503
+}
+
+/** 上游繁忙（503）时的重试节奏（毫秒）：第 n 次重试前等这一段。次数与等待由插件选项覆盖 */
+export const BUSY_RETRY_DELAYS = Object.freeze([300, 700, 1500, 3000, 5000])
+
+export const DEFAULT_BUSY_RETRIES = BUSY_RETRY_DELAYS.length
+
+/** 插件选项 → 繁忙重试配置；默认跟官方客户端一样最多再问 5 次 */
+export function busyRetryConfig(options) {
+  const raw = options?.busyRetry && typeof options.busyRetry === "object" ? options.busyRetry : {}
+  const countRaw = Number(raw.count ?? DEFAULT_BUSY_RETRIES)
+  const count = Number.isInteger(countRaw) && countRaw > 0 ? Math.min(countRaw, 10) : 0
+  const delays = Array.isArray(raw.delaysMs)
+    ? raw.delaysMs.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 0)
+    : BUSY_RETRY_DELAYS
+  // count 与 delays 取交集：第 n 次重试没有对应延时就不算重试
+  const slots = Math.min(count, delays.length)
+  return { count: slots, delays: delays.slice(0, slots) }
+}
+
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (!(ms > 0)) return resolve()
+  const timer = setTimeout(() => {
+    signal?.removeEventListener?.("abort", onAbort)
+    resolve()
+  }, ms)
+  const onAbort = () => {
+    clearTimeout(timer)
+    reject(signal?.reason ?? new Error("aborted"))
+  }
+  if (signal?.aborted) return onAbort()
+  signal?.addEventListener?.("abort", onAbort, { once: true })
+})
+
+/** 整轮对话：非流式空响应重试一次；繁忙（503）重试 BUSY_RETRY_DELAYS 次；每次尝试重签 nonce/时间戳；流式透传并归一已知回声 */
+export async function relayChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, busyRetry = busyRetryConfig() }) {
   const ids = {
     messageId: `msg_${randomUUID().replace(/-/gu, "")}`,
     sessionId: `ses_${randomUUID().replace(/-/gu, "")}`,
@@ -190,7 +231,15 @@ export async function relayChat({ url, token, identity, body, stream, signal, fe
   const requestedModel = requestedModelOf(body)
   const send = () => postChat({ url, token, identity, body, stream, signal, fetchImpl, ...ids })
 
-  const response = await send()
+  let response = await send()
+
+  // 上游繁忙：按配置的退避原地再问；签名与消息/会话 id 复用，确保幂等
+  for (const delay of busyRetry?.delays ?? []) {
+    if (!isBusyStatus(response.status)) break
+    await sleep(delay, signal)
+    response = await send()
+  }
+
   if (stream || !response.ok) return toClientResponse(response, requestedModel, { stream })
 
   const text = await response.text()
