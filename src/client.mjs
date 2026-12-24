@@ -57,6 +57,18 @@ export function deviceOsOf(platform = process.platform, kernel = release()) {
   return "linux"
 }
 
+/** 系统版本串（X-Device-OS-Version）：WSL 报宿主 Windows 版本，不报 Linux 内核串 */
+export function deviceOsVersionOf(platform = process.platform, kernel = release()) {
+  if (platform === "win32") return kernel
+  if (platform === "darwin") {
+    const m = /(\d+(?:\.\d+)+)/u.exec(kernel)
+    return m ? `macOS ${m[1]}` : kernel
+  }
+  if (/microsoft|wsl/iu.test(String(kernel ?? ""))) return "Windows 11"
+  const m = /(\d+(?:\.\d+)+)/u.exec(kernel)
+  return m ? `Linux ${m[1]}` : kernel
+}
+
 /** 推理头：身份 + 签名（时间戳秒级，nonce UUID） */
 export function signedHeaders({ token, deviceId, installId, method, pathWithQuery, body, nowMs = Date.now(), nonce = randomUUID() }) {
   const timestamp = String(Math.floor(nowMs / 1000))
@@ -243,8 +255,11 @@ export async function refreshAccessToken(token, identity, { fetchImpl = fetch, t
 }
 
 /** 对话 POST（签名 + 消息/会话 id + usage 归因头） */
-export function postChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, messageId, sessionId, nonce, nowMs, clientType = "magpie", deviceOs }) {
+export function postChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, messageId, sessionId, nonce, nowMs, clientType = "magpie", deviceOs, deviceOsVersion, queryId, rootSessionId, runUnitType, runUnitId, upstreamRequestId, requestId }) {
   const target = new URL(url)
+  const msgId = messageId ?? `msg_${randomUUID().replace(/-/gu, "")}`
+  const sesId = sessionId ?? `ses_${randomUUID().replace(/-/gu, "")}`
+  const qid = queryId ?? msgId
   const headers = {
     ...signedHeaders({
       token,
@@ -259,8 +274,8 @@ export function postChat({ url, token, identity, body, stream, signal, fetchImpl
     "Content-Type": "application/json",
     Accept: stream ? "text/event-stream" : "application/json",
     "User-Agent": CLIENT_UA,
-    "x-message-id": messageId ?? `msg_${randomUUID().replace(/-/gu, "")}`,
-    "x-session-id": sessionId ?? `ses_${randomUUID().replace(/-/gu, "")}`,
+    "x-message-id": msgId,
+    "x-session-id": sesId,
     // usage 归因：官方桌面端由引擎按 TELEAGENT_CLIENT 发 X-TeleAI-Client-Type（默认 desktop），
     // 平台侧按这个头分 scene；插件代号 magpie，终端的 request 就归到 magpie 场景，
     // 不再落进 scene="-" 的未归因桶。
@@ -268,6 +283,14 @@ export function postChat({ url, token, identity, body, stream, signal, fetchImpl
     // 设备归因：平台侧按 X-Device-OS 分 controlDeviceOs（windows→Windows版、linux→Linux（信创）版）。
     // WSL 里 plugin 跑在 linux，但凭据/设备来自 Windows 客户端，按 win32 报更贴近实际设备。
     "X-Device-OS": deviceOs ?? deviceOsOf(),
+    "X-Device-OS-Version": deviceOsVersion ?? deviceOsVersionOf(),
+    // 链路关联：与桌面端引擎同名的 X-TeleAI-* 系列头，方便上游日志/用量查询对账。
+    "X-TeleAI-Query-ID": qid,
+    "X-TeleAI-Root-Session-ID": rootSessionId ?? sesId,
+    "X-TeleAI-Run-Unit-Type": runUnitType ?? "main",
+    "X-TeleAI-Run-Unit-ID": runUnitId ?? msgId,
+    "X-TeleAI-Upstream-Request-ID": upstreamRequestId ?? randomUUID().replace(/-/gu, ""),
+    "X-Request-ID": requestId ?? randomUUID().replace(/-/gu, ""),
   }
   return fetchImpl(target.toString(), { method: "POST", headers, body, signal })
 }

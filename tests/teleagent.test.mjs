@@ -25,7 +25,7 @@ import {
   readMasterKey,
   tokenFromRecord,
 } from "../src/auth.mjs"
-import { businessHeaders, canonicalRequest, derivedKey, deviceOsOf, postChat, refreshAccessToken, signedHeaders } from "../src/client.mjs"
+import { businessHeaders, canonicalRequest, derivedKey, deviceOsOf, deviceOsVersionOf, postChat, refreshAccessToken, signedHeaders } from "../src/client.mjs"
 import { isEmptyCompletion, isSigningError, sanitizeChatBody } from "../src/relay.mjs"
 import { beijingIso, dailyPoints, fetchPackages, fetchPoints, soonestExpiringPackage } from "../src/benefits.mjs"
 import { fetchCatalog } from "../src/catalog.mjs"
@@ -201,8 +201,22 @@ test("归因头：对话 POST 带 X-TeleAI-Client-Type: magpie + X-Device-OS；�
   })
   assert.equal(captured["X-TeleAI-Client-Type"], "magpie")
   assert.equal(captured["X-Device-OS"], deviceOsOf())
+  assert.equal(captured["X-Device-OS-Version"], deviceOsVersionOf())
+  assert.ok(captured["X-TeleAI-Query-ID"], "query id")
+  assert.ok(captured["X-TeleAI-Root-Session-ID"], "root session id")
+  assert.equal(captured["X-TeleAI-Run-Unit-Type"], "main")
+  assert.ok(captured["X-TeleAI-Run-Unit-ID"], "run unit id")
+  assert.ok(captured["X-TeleAI-Upstream-Request-ID"], "upstream request id")
+  assert.ok(captured["X-Request-ID"], "request id")
   assert.ok(captured["x-session-id"], "会话 id 仍在")
   assert.ok(captured["x-message-id"], "消息 id 仍在")
+  assert.equal(captured["X-TeleAI-Query-ID"], captured["x-message-id"], "query id 复用 message id")
+
+  // 设备版本映射：WSL 报宿主 Windows，不报 Linux 内核串
+  assert.equal(deviceOsVersionOf("win32", "10.0.22631"), "10.0.22631")
+  assert.equal(deviceOsVersionOf("linux", "6.8.0-generic"), "Linux 6.8.0")
+  assert.equal(deviceOsVersionOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "Windows 11")
+  assert.match(deviceOsVersionOf("darwin", "Darwin Kernel Version 24.0.0"), /^macOS /)
 })
 
 test("浏览器发现：env 覆盖 / macOS 常见路径 / 找不到", () => {
