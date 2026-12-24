@@ -48,25 +48,26 @@ export function derivedKey({ token, installId, timestamp, nonce }) {
 /**
  * 平台 → usage 归因的 X-Device-OS 值。桌面端渲染进程按 `process.platform` 传
  * （win32 / darwin / linux），平台侧再翻译成 controlDeviceOs 展示文案。
- * WSL 里平台是 linux，但桌面端/凭据来自宿主 Windows，按 win32 报。
+ * 桌面端实际发的是小写名字（win32 → "windows"，darwin → "macos"）。
+ * WSL 里平台是 linux，但桌面端/凭据来自宿主 Windows，按 windows 报。
  */
 export function deviceOsOf(platform = process.platform, kernel = release()) {
-  if (platform === "win32") return "win32"
-  if (platform === "darwin") return "darwin"
-  if (platform === "linux" && /microsoft|wsl/iu.test(String(kernel ?? ""))) return "win32"
+  if (platform === "win32") return "windows"
+  if (platform === "darwin") return "macos"
+  if (platform === "linux" && /microsoft|wsl/iu.test(String(kernel ?? ""))) return "windows"
   return "linux"
 }
 
-/** 系统版本串（X-Device-OS-Version）：WSL 报宿主 Windows 版本，不报 Linux 内核串 */
+/** 系统版本串（X-Device-OS-Version）：按桌面端格式（Windows 10.0.19045，macOS 15.x，Linux 内核串） */
 export function deviceOsVersionOf(platform = process.platform, kernel = release()) {
   if (platform === "win32") return kernel
   if (platform === "darwin") {
     const m = /(\d+(?:\.\d+)+)/u.exec(kernel)
     return m ? `macOS ${m[1]}` : kernel
   }
-  if (/microsoft|wsl/iu.test(String(kernel ?? ""))) return "Windows 10 22H2"
+  if (/microsoft|wsl/iu.test(String(kernel ?? ""))) return "10.0.19045"
   const m = /(\d+(?:\.\d+)+)/u.exec(kernel)
-  return m ? `Linux ${m[1]}` : kernel
+  return m ? m[1] : kernel
 }
 
 /** Windows 客户端在对话头里的身份值：usage 归因 scene 用 desktop，不看 magpie */

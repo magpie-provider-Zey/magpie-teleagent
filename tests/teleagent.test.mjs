@@ -179,10 +179,10 @@ test("归因头：对话 POST 按桌面端身份 X-TeleAI-Client-Type: desktop +
   })
   assert.equal(headers["X-TeleAI-Client-Type"], undefined, "归因头只在 postChat 加，不进签名头")
 
-  assert.equal(deviceOsOf("win32"), "win32")
-  assert.equal(deviceOsOf("darwin"), "darwin")
+  assert.equal(deviceOsOf("win32"), "windows")
+  assert.equal(deviceOsOf("darwin"), "macos")
   assert.equal(deviceOsOf("linux", "6.8.0-generic"), "linux")
-  assert.equal(deviceOsOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "win32", "WSL 报宿主 Windows")
+  assert.equal(deviceOsOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "windows", "WSL 报宿主 Windows")
 
   let captured
   const fetchImpl = async (_url, init) => {
@@ -214,8 +214,8 @@ test("归因头：对话 POST 按桌面端身份 X-TeleAI-Client-Type: desktop +
 
   // 设备版本映射：WSL 报宿主 Windows，不报 Linux 内核串
   assert.equal(deviceOsVersionOf("win32", "10.0.22631"), "10.0.22631")
-  assert.equal(deviceOsVersionOf("linux", "6.8.0-generic"), "Linux 6.8.0")
-  assert.equal(deviceOsVersionOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "Windows 10 22H2")
+  assert.equal(deviceOsVersionOf("linux", "6.8.0-generic"), "6.8.0")
+  assert.equal(deviceOsVersionOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "10.0.19045")
   assert.match(deviceOsVersionOf("darwin", "Darwin Kernel Version 24.0.0"), /^macOS /)
 })
 
