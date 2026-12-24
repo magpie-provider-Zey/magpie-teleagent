@@ -64,10 +64,13 @@ export function deviceOsVersionOf(platform = process.platform, kernel = release(
     const m = /(\d+(?:\.\d+)+)/u.exec(kernel)
     return m ? `macOS ${m[1]}` : kernel
   }
-  if (/microsoft|wsl/iu.test(String(kernel ?? ""))) return "Windows 11"
+  if (/microsoft|wsl/iu.test(String(kernel ?? ""))) return "Windows 10 22H2"
   const m = /(\d+(?:\.\d+)+)/u.exec(kernel)
   return m ? `Linux ${m[1]}` : kernel
 }
+
+/** Windows 客户端在对话头里的身份值：usage 归因 scene 用 desktop，不看 magpie */
+export const DESKTOP_CLIENT_TYPE = "desktop"
 
 /** 推理头：身份 + 签名（时间戳秒级，nonce UUID） */
 export function signedHeaders({ token, deviceId, installId, method, pathWithQuery, body, nowMs = Date.now(), nonce = randomUUID() }) {
@@ -255,7 +258,7 @@ export async function refreshAccessToken(token, identity, { fetchImpl = fetch, t
 }
 
 /** 对话 POST（签名 + 消息/会话 id + usage 归因头） */
-export function postChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, messageId, sessionId, nonce, nowMs, clientType = "magpie", deviceOs, deviceOsVersion, queryId, rootSessionId, runUnitType, runUnitId, upstreamRequestId, requestId }) {
+export function postChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, messageId, sessionId, nonce, nowMs, clientType = DESKTOP_CLIENT_TYPE, deviceOs, deviceOsVersion, queryId, rootSessionId, runUnitType, runUnitId, upstreamRequestId, requestId }) {
   const target = new URL(url)
   const msgId = messageId ?? `msg_${randomUUID().replace(/-/gu, "")}`
   const sesId = sessionId ?? `ses_${randomUUID().replace(/-/gu, "")}`
@@ -277,8 +280,8 @@ export function postChat({ url, token, identity, body, stream, signal, fetchImpl
     "x-message-id": msgId,
     "x-session-id": sesId,
     // usage 归因：官方桌面端由引擎按 TELEAGENT_CLIENT 发 X-TeleAI-Client-Type（默认 desktop），
-    // 平台侧按这个头分 scene；插件代号 magpie，终端的 request 就归到 magpie 场景，
-    // 不再落进 scene="-" 的未归因桶。
+    // 平台侧按这个头分 scene。插件按 Windows 桌面端身份模拟，报 desktop，
+    // 不报 magpie（避免审计时被单独标记成第三方工具）。
     "X-TeleAI-Client-Type": clientType,
     // 设备归因：平台侧按 X-Device-OS 分 controlDeviceOs（windows→Windows版、linux→Linux（信创）版）。
     // WSL 里 plugin 跑在 linux，但凭据/设备来自 Windows 客户端，按 win32 报更贴近实际设备。

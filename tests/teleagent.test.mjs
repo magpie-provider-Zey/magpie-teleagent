@@ -165,7 +165,7 @@ test("业务头不签名（业务端点实测不需要）", () => {
   assert.equal(headers["X-SuperAgent-Signature"], undefined)
 })
 
-test("归因头：对话 POST 带 X-TeleAI-Client-Type: magpie + X-Device-OS；签名仍覆盖原规范串", () => {
+test("归因头：对话 POST 按桌面端身份 X-TeleAI-Client-Type: desktop + X-Device-OS；签名仍覆盖原规范串", () => {
   // 与签名测试同一条规范串：多加的归因头不进签名，签名不变
   const headers = signedHeaders({
     token: VECTOR.token,
@@ -199,7 +199,7 @@ test("归因头：对话 POST 带 X-TeleAI-Client-Type: magpie + X-Device-OS；�
     nowMs: VECTOR.nowMs,
     nonce: VECTOR.nonce,
   })
-  assert.equal(captured["X-TeleAI-Client-Type"], "magpie")
+  assert.equal(captured["X-TeleAI-Client-Type"], "desktop")
   assert.equal(captured["X-Device-OS"], deviceOsOf())
   assert.equal(captured["X-Device-OS-Version"], deviceOsVersionOf())
   assert.ok(captured["X-TeleAI-Query-ID"], "query id")
@@ -215,7 +215,7 @@ test("归因头：对话 POST 带 X-TeleAI-Client-Type: magpie + X-Device-OS；�
   // 设备版本映射：WSL 报宿主 Windows，不报 Linux 内核串
   assert.equal(deviceOsVersionOf("win32", "10.0.22631"), "10.0.22631")
   assert.equal(deviceOsVersionOf("linux", "6.8.0-generic"), "Linux 6.8.0")
-  assert.equal(deviceOsVersionOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "Windows 11")
+  assert.equal(deviceOsVersionOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "Windows 10 22H2")
   assert.match(deviceOsVersionOf("darwin", "Darwin Kernel Version 24.0.0"), /^macOS /)
 })
 

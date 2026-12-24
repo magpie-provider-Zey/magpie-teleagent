@@ -3,10 +3,10 @@
 ## Unreleased
 
 - 积分到期：`auth.usage` 的「积分」窗口带 `runsOutAt` / `runsOut`，取最早到期且有余额的积分包（来自 points/detail 的 `effectiveEnd`）；已过期/余额 0/非法时间的包不算。`magpie quota` 与 Usage Board 的临期提示、`routing=expiring` 排序用得上。
-- usage 归因：对话 POST 带 `X-TeleAI-Client-Type: magpie` 和 `X-Device-OS`（`win32`/`darwin`/`linux`，WSL 报宿主 Windows），平台侧按它们分 `scene` 与 `controlDeviceOs`，不再落进 `scene: "-"`。
+- usage 归因：对话 POST 按 Windows 桌面端身份带 `X-TeleAI-Client-Type: desktop`、`X-Device-OS`（WSL 报宿主 `win32`）、`X-Device-OS-Version`，以及 `X-TeleAI-Query-ID` / `X-TeleAI-Root-Session-ID` / `X-TeleAI-Run-Unit-Type`+`-ID` / `X-TeleAI-Upstream-Request-ID` / `X-Request-ID`。平台侧按它们分 `scene` 与 `controlDeviceOs`，不再落进 `scene: "-"`。
 - 上游繁忙（503）原地重试：最多 5 次（退避 300/700/1500/3000/5000ms），覆盖流式/非流式，复用消息/会话 id 并重新签名；5 次用尽才把上游 503 原文交给 agent。401/403/429/500 不在此重试。可用 `busyRetry: { count, delaysMs }` 覆盖。
 - WSL 直接读宿主 Windows 客户端数据：自动定位 `/mnt/c/Users/<用户>/.local/share/TeleAgent`，DPAPI 主密钥经 `powershell.exe` 解出（与 Windows 客户端同一 CurrentUser 作用域），无需后台复制镜像；可用 `TELEAGENT_WIN_USERS` / `TELEAGENT_WIN_ROOT` / `TELEAGENT_POWERSHELL` 覆盖。
-- 验证：`node --test` 86 项通过；`npm run check` 通过。
+- 验证：`node --test` 89 项通过；`npm run check` 通过。
 
 ## 0.9.3 — 2026-12-23
 

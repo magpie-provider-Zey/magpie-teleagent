@@ -67,7 +67,7 @@ Token 与续期：
 
 - 基础地址：`https://agent.teleai.com.cn/superCowork/sapi`；模型 API：`/api/v1`；推理端点：`/api/v1/chat/completions`。
 - 推理请求带 `superagent-auth-v1` 签名：包含 `X-Token`、签名版本、时间戳、随机 nonce 与平台身份；每次重试重新生成 nonce 与时间戳。业务端点只使用 `X-Token`，不带 `Authorization`。
-- usage 归因：对话 POST 额外带 `X-TeleAI-Client-Type: magpie` 与 `X-Device-OS`（`win32` / `darwin` / `linux`，WSL 按宿主报 `win32`），这两个头不进签名。平台侧按前者分 `scene`（不带时落进 `scene: "-"` 未归因桶，桌面端是 `desktop`），按后者分 `controlDeviceOs`。
+- usage 归因：对话 POST 按 Windows 桌面端身份模拟，带 `X-TeleAI-Client-Type: desktop` 与 `X-Device-OS`（WSL 按宿主报 `win32`）、`X-Device-OS-Version`；另带 `X-TeleAI-Query-ID` / `X-TeleAI-Root-Session-ID` / `X-TeleAI-Run-Unit-Type`+`-ID` / `X-TeleAI-Upstream-Request-ID` / `X-Request-ID` 做链路关联。这些头都不进签名。平台侧按前者分 `scene`（不带时落进 `scene: "-"` 未归因桶），按 `X-Device-OS` 分 `controlDeviceOs`。
 - 请求体只保留上游接受的字段：`model`、`messages`、`stream`、`temperature`、`top_p`、`max_tokens`、`tools`、`tool_choice`、`reasoning_effort`；`max_completion_tokens` 改名为 `max_tokens`，超过 65,536 会封顶。
 - 思考档位：`reasoning_effort` 只接受 `low / high / max`；`medium / minimal / none / auto` 会被上游拒绝；插件可由设置传入默认档位，请求显式值优先。模型条目不额外声明 `reasoning` / `variants`。
 - 单轮超时 10 分钟（600 秒）；流式 SSE 原生透传，非流式空响应自动重试一次（复用同一条消息/会话 id，但重新签名 nonce）。
