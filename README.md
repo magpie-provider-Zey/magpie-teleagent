@@ -67,6 +67,7 @@ Token 与续期：
 
 - 基础地址：`https://agent.teleai.com.cn/superCowork/sapi`；模型 API：`/api/v1`；推理端点：`/api/v1/chat/completions`。
 - 推理请求带 `superagent-auth-v1` 签名：包含 `X-Token`、签名版本、时间戳、随机 nonce 与平台身份；每次重试重新生成 nonce 与时间戳。业务端点只使用 `X-Token`，不带 `Authorization`。
+- usage 归因：对话 POST 额外带 `X-TeleAI-Client-Type: magpie` 与 `X-Device-OS`（`win32` / `darwin` / `linux`，WSL 按宿主报 `win32`），这两个头不进签名。平台侧按前者分 `scene`（不带时落进 `scene: "-"` 未归因桶，桌面端是 `desktop`），按后者分 `controlDeviceOs`。
 - 请求体只保留上游接受的字段：`model`、`messages`、`stream`、`temperature`、`top_p`、`max_tokens`、`tools`、`tool_choice`、`reasoning_effort`；`max_completion_tokens` 改名为 `max_tokens`，超过 65,536 会封顶。
 - 思考档位：`reasoning_effort` 只接受 `low / high / max`；`medium / minimal / none / auto` 会被上游拒绝；插件可由设置传入默认档位，请求显式值优先。模型条目不额外声明 `reasoning` / `variants`。
 - 单轮超时 10 分钟（600 秒）；流式 SSE 原生透传，非流式空响应自动重试一次（复用同一条消息/会话 id，但重新签名 nonce）。
@@ -79,6 +80,7 @@ Token 与续期：
 ## 积分、签到与用量
 
 - 账号卡片和 `magpie quota` 显示 TeleAgent 积分；用量接口读取账号中心积分与明细，两个接口都失败才报错且不缓存失败。
+- 积分到期：`auth.usage` 的「积分」窗口带 `runsOutAt`（最早到期、仍有余额的积分包的 `effectiveEnd`，ISO）与 `runsOut`（该包剩余积分），`magpie quota` 和 Usage Board 会把它当作临期信号（`routing=expiring` 优先消耗）。`effectiveEnd` 是北京时间（`YYYY-MM-DD HH:mm:ss`），转成 ISO 上报；已过期包、余额 0 的包、非法时间的包不参与，全不命中就不写 `runsOutAt`（不编时间）。
 - 每日签到走 `auth.checkin`：读取 `GET /user/portal/companyStore/v3/checkDayTask` 等活动信息并提交领取；同一账号并发签到合并为一次，已完成返回 `done`；只有上游确认才报告领取成功，否则只报“签到成功”不编积分。
 - 登录态过期只认上游 401/明确错误码；签名错误（`40301` / `40104` / `40101`）带 `X-Magpie-Sign-In: kept`，不会把账号误标成失效。
 - 错误码词表见 [ERROR-CODES.md](ERROR-CODES.md)。

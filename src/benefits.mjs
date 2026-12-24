@@ -67,6 +67,24 @@ export function beijingIso(text) {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
 }
 
+/**
+ * 最早到期、且仍有余额的积分包：给 quota 窗口的 runsOutAt / runsOut。
+ * 已过期、余额为 0、没有合法 effectiveEnd 的包跳过；都没命中返回 undefined（不编时间）。
+ */
+export function soonestExpiringPackage(packages, { now = Date.now() } = {}) {
+  let soonest
+  for (const p of packages ?? []) {
+    if (!p || p.expired) continue
+    if (!(Number(p.balance) > 0)) continue
+    const at = beijingIso(p.effectiveEnd)
+    if (!at) continue
+    const ms = Date.parse(at)
+    if (!Number.isFinite(ms) || ms <= now) continue
+    if (!soonest || ms < soonest.ms) soonest = { ms, runsOutAt: at, runsOut: Number(p.balance) }
+  }
+  return soonest ? { runsOutAt: soonest.runsOutAt, runsOut: soonest.runsOut } : undefined
+}
+
 /** 积分福利社 v3：activity_data[] 每项带 action_status / action_type / jump_url */
 export async function fetchWelfare({ token, identity, fetchImpl = fetch, theme = "light" }) {
   const data = payload(unwrapBusiness(

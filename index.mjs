@@ -37,6 +37,7 @@ import {
   fetchWelfare,
   formatPoints,
   isClaimable,
+  soonestExpiringPackage,
 } from "./src/benefits.mjs"
 import { accountPlanKeys, fetchCatalog, isUnavailableModel } from "./src/catalog.mjs"
 import { createCooldownGate, createRateLimiter, holdConcurrencyUntilDone } from "./src/cooldown.mjs"
@@ -469,6 +470,10 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
           const usedQuota = packages.reduce((sum, p) => sum + p.usedQuota, 0)
           const balance = detail?.balance ?? points?.balance
 
+          // 先到期的积分包：汇总窗口带 runsOutAt（最早作废时间）和 runsOut（该包剩余积分），
+          // routing=expiring 和 Usage Board 据此把它排到最前、临近到期提醒。
+          const soonest = soonestExpiringPackage(packages)
+
           const windows = []
           if (totalQuota > 0) {
             windows.push({
@@ -478,6 +483,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
               limit: totalQuota,
               unit: "积分",
               display: `${formatPoints(balance ?? totalQuota - usedQuota)} / ${formatPoints(totalQuota)} 积分`,
+              ...(soonest?.runsOutAt ? { runsOutAt: soonest.runsOutAt, runsOut: soonest.runsOut } : {}),
             })
           } else if (balance !== undefined) {
             windows.push({

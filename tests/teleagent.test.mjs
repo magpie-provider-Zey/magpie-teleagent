@@ -25,9 +25,9 @@ import {
   readMasterKey,
   tokenFromRecord,
 } from "../src/auth.mjs"
-import { businessHeaders, canonicalRequest, derivedKey, refreshAccessToken, signedHeaders } from "../src/client.mjs"
+import { businessHeaders, canonicalRequest, derivedKey, deviceOsOf, postChat, refreshAccessToken, signedHeaders } from "../src/client.mjs"
 import { isEmptyCompletion, isSigningError, sanitizeChatBody } from "../src/relay.mjs"
-import { beijingIso, dailyPoints, fetchPackages, fetchPoints } from "../src/benefits.mjs"
+import { beijingIso, dailyPoints, fetchPackages, fetchPoints, soonestExpiringPackage } from "../src/benefits.mjs"
 import { fetchCatalog } from "../src/catalog.mjs"
 import { decodeTokenValue, findBrowser, tokenFromCookies } from "../src/browser.mjs"
 import { TeleAgentPlugin, _internal } from "../index.mjs"
@@ -163,6 +163,46 @@ test("业务头不签名（业务端点实测不需要）", () => {
   assert.equal(headers["X-SuperAgent-Timestamp"], VECTOR.timestamp)
   assert.equal(headers["X-Timestamp"], VECTOR.timestamp)
   assert.equal(headers["X-SuperAgent-Signature"], undefined)
+})
+
+test("归因头：对话 POST 带 X-TeleAI-Client-Type: magpie + X-Device-OS；签名仍覆盖原规范串", () => {
+  // 与签名测试同一条规范串：多加的归因头不进签名，签名不变
+  const headers = signedHeaders({
+    token: VECTOR.token,
+    deviceId: VECTOR.deviceId,
+    installId: VECTOR.installId,
+    method: "POST",
+    pathWithQuery: VECTOR.path,
+    body: VECTOR.body,
+    nowMs: VECTOR.nowMs,
+    nonce: VECTOR.nonce,
+  })
+  assert.equal(headers["X-TeleAI-Client-Type"], undefined, "归因头只在 postChat 加，不进签名头")
+
+  assert.equal(deviceOsOf("win32"), "win32")
+  assert.equal(deviceOsOf("darwin"), "darwin")
+  assert.equal(deviceOsOf("linux", "6.8.0-generic"), "linux")
+  assert.equal(deviceOsOf("linux", "6.18.58.1-microsoft-standard-WSL2"), "win32", "WSL 报宿主 Windows")
+
+  let captured
+  const fetchImpl = async (_url, init) => {
+    captured = init.headers
+    return new Response(JSON.stringify({ choices: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  postChat({
+    url: "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions",
+    token: VECTOR.token,
+    identity: { deviceId: VECTOR.deviceId, installId: VECTOR.installId },
+    body: VECTOR.body,
+    stream: false,
+    fetchImpl,
+    nowMs: VECTOR.nowMs,
+    nonce: VECTOR.nonce,
+  })
+  assert.equal(captured["X-TeleAI-Client-Type"], "magpie")
+  assert.equal(captured["X-Device-OS"], deviceOsOf())
+  assert.ok(captured["x-session-id"], "会话 id 仍在")
+  assert.ok(captured["x-message-id"], "消息 id 仍在")
 })
 
 test("浏览器发现：env 覆盖 / macOS 常见路径 / 找不到", () => {
@@ -376,6 +416,74 @@ test("usage：只返回一条积分窗口（已用/总量）", async () => {
   assert.equal(result.windows[0].amount, 1.5)
   assert.equal(result.windows[0].display, "3,098.5 / 3,100 积分")
   assert.equal(result.balance, undefined)
+})
+
+test("积分到期：最早到期的有余额积分包 → runsOutAt / runsOut", async () => {
+  const now = Date.parse("2026-12-24T12:00:00+08:00")
+  const originalNow = Date.now
+  Date.now = () => now
+  try {
+    const fetchImpl = async (url) => {
+      const target = String(url)
+      if (target.includes("userCenter")) {
+        return jsonResponse({
+          code: 200,
+          data: { current_points_balance: "5893.53", plan_display_name: "免费版", max_concurrent_tasks: 3 },
+        })
+      }
+      if (target.includes("points/detail")) {
+        return jsonResponse({
+          code: 200,
+          data: {
+            pointsBalance: 5893.53,
+            groups: [{ active: [{ subItems: [
+              { name: "月度积分赠礼", totalQuota: 3000, usedQuota: 406.47, balance: 2593.53, effectiveEnd: "2026-12-31 23:59:59" },
+              { name: "每日登录积分", totalQuota: 100, usedQuota: 0, balance: 100, effectiveEnd: "2027-01-20 23:59:59" },
+              { name: "首登即赠积分礼", totalQuota: 3000, usedQuota: 0, balance: 3000, effectiveEnd: "2027-03-22 22:40:54" },
+              { name: "已过期包", totalQuota: 500, usedQuota: 0, balance: 500, isExpired: true, effectiveEnd: "2026-12-01 00:00:00" },
+              { name: "空包", totalQuota: 200, usedQuota: 200, balance: 0, effectiveEnd: "2026-12-26 23:59:59" },
+            ] }] }],
+          },
+        })
+      }
+      throw new Error("unexpected request: " + target)
+    }
+    const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+    const auth = {
+      access: VECTOR.token,
+      uid: "acct-expiry",
+      accountId: "测试账号",
+      metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" },
+    }
+    const result = await plugin.auth.usage(async () => auth)
+    assert.equal(result.windows.length, 1)
+    const w = result.windows[0]
+    assert.equal(w.runsOutAt, "2026-12-31T15:59:59.000Z")
+    assert.equal(w.runsOut, 2593.53)
+    // 其余字段保持原样
+    assert.equal(w.name, "积分")
+    assert.equal(w.limit, 6300)
+    assert.equal(w.amount, 606.47)
+  } finally {
+    Date.now = originalNow
+  }
+})
+
+test("soonestExpiringPackage：已过期 / 余额 0 / 非法到期时间的包不算；全不命中返回 undefined", () => {
+  const now = Date.parse("2026-12-24T12:00:00+08:00")
+  const hit = soonestExpiringPackage([
+    { name: "a", balance: 100, effectiveEnd: "2027-01-20 23:59:59" },
+    { name: "b", balance: 50, effectiveEnd: "2026-12-31 23:59:59" },
+    { name: "c", balance: 50, expired: true, effectiveEnd: "2026-12-26 23:59:59" },
+    { name: "d", balance: 0, effectiveEnd: "2026-12-25 23:59:59" },
+    { name: "e", balance: 10, effectiveEnd: "not-a-date" },
+    { name: "f", balance: 10, effectiveEnd: "2026-12-01 00:00:00" },
+  ], { now })
+  assert.deepEqual(hit, { runsOutAt: "2026-12-31T15:59:59.000Z", runsOut: 50 })
+
+  assert.equal(soonestExpiringPackage([{ name: "x", balance: 10, effectiveEnd: "" }], { now }), undefined)
+  assert.equal(soonestExpiringPackage([], { now }), undefined)
+  assert.equal(soonestExpiringPackage(undefined, { now }), undefined)
 })
 
 test("checkin：v3 活动未领 → GET jump_url → 重查 completed → claimed + credit", async () => {

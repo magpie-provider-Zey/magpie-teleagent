@@ -1,6 +1,7 @@
 // 与上游的 HTTP 层：签名、两套业务头、GET 解析、对话 POST。
 
 import { createHash, createHmac, randomUUID } from "node:crypto"
+import { release } from "node:os"
 
 import {
   BASE,
@@ -42,6 +43,18 @@ export function derivedKey({ token, installId, timestamp, nonce }) {
     throw new ApiError("token 不是三段式 JWT，无法生成签名", { status: 401, code: CODES.signInRequired })
   }
   return hmacHex(parts[2], [SIGN_PREFIX, token, installId, timestamp, nonce].join("/"))
+}
+
+/**
+ * 平台 → usage 归因的 X-Device-OS 值。桌面端渲染进程按 `process.platform` 传
+ * （win32 / darwin / linux），平台侧再翻译成 controlDeviceOs 展示文案。
+ * WSL 里平台是 linux，但桌面端/凭据来自宿主 Windows，按 win32 报。
+ */
+export function deviceOsOf(platform = process.platform, kernel = release()) {
+  if (platform === "win32") return "win32"
+  if (platform === "darwin") return "darwin"
+  if (platform === "linux" && /microsoft|wsl/iu.test(String(kernel ?? ""))) return "win32"
+  return "linux"
 }
 
 /** 推理头：身份 + 签名（时间戳秒级，nonce UUID） */
@@ -229,8 +242,8 @@ export async function refreshAccessToken(token, identity, { fetchImpl = fetch, t
   return { access, expires: now + expiresIn * 1000, ttlMs: expiresIn * 1000 }
 }
 
-/** 对话 POST（签名 + 消息/会话 id） */
-export function postChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, messageId, sessionId, nonce, nowMs }) {
+/** 对话 POST（签名 + 消息/会话 id + usage 归因头） */
+export function postChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, messageId, sessionId, nonce, nowMs, clientType = "magpie", deviceOs }) {
   const target = new URL(url)
   const headers = {
     ...signedHeaders({
@@ -248,6 +261,13 @@ export function postChat({ url, token, identity, body, stream, signal, fetchImpl
     "User-Agent": CLIENT_UA,
     "x-message-id": messageId ?? `msg_${randomUUID().replace(/-/gu, "")}`,
     "x-session-id": sessionId ?? `ses_${randomUUID().replace(/-/gu, "")}`,
+    // usage 归因：官方桌面端由引擎按 TELEAGENT_CLIENT 发 X-TeleAI-Client-Type（默认 desktop），
+    // 平台侧按这个头分 scene；插件代号 magpie，终端的 request 就归到 magpie 场景，
+    // 不再落进 scene="-" 的未归因桶。
+    "X-TeleAI-Client-Type": clientType,
+    // 设备归因：平台侧按 X-Device-OS 分 controlDeviceOs（windows→Windows版、linux→Linux（信创）版）。
+    // WSL 里 plugin 跑在 linux，但凭据/设备来自 Windows 客户端，按 win32 报更贴近实际设备。
+    "X-Device-OS": deviceOs ?? deviceOsOf(),
   }
   return fetchImpl(target.toString(), { method: "POST", headers, body, signal })
 }
