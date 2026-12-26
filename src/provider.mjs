@@ -59,6 +59,7 @@ export const VISION_MODELS = Object.freeze([
   "qwen4-max",
   "kimi-k3.1-pro",
   "kimi-k3.1-pro-a",
+  "deepseek-v4.1-flash-1214",
   "deepseek-v4.1-flash-1214-53zmyk",
 ])
 
@@ -69,12 +70,14 @@ export const VISION_MODELS = Object.freeze([
  * of asserting an unverified GLM version. Each name contains the model id's
  * letters/numbers so Magpie does not print the raw id next to the display name.
  */
-/** 公开 id 与上游 raw id 的差异（仅供内部映射，不显示 raw） */
+/** 公开 id 与上游 raw id 的差异（仅供内部映射，不显示 raw；旧 raw id 仍作为请求别名） */
 export const PUBLIC_MODEL_IDS = Object.freeze({
   "kimi-k3.1-pro-a": "kimi-k3.1-pro",
+  "deepseek-v4.1-flash-1214-53zmyk": "deepseek-v4.1-flash-1214",
 })
 export const API_MODEL_IDS = Object.freeze({
   "kimi-k3.1-pro": "kimi-k3.1-pro-a",
+  "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214-53zmyk",
 })
 
 export const DISPLAY_NAMES = Object.freeze({
@@ -84,7 +87,7 @@ export const DISPLAY_NAMES = Object.freeze({
   "xing4.1-preview": "Xing 4.1 Preview",
   "qwen4-max": "Qwen4 Max",
   "kimi-k3.1-pro": "Kimi K3.1 Pro",
-  "deepseek-v4.1-flash-1214-53zmyk": "DeepSeek V4.1 Flash 1214 · 53zmyk",
+  "deepseek-v4.1-flash-1214": "DeepSeek V4.1 Flash 1214",
 })
 
 function stripProviderPrefix(value) {
@@ -232,6 +235,6 @@ export function fallbackModels() {
     "xing4.1-preview": modelEntry({ id: "xing4.1-preview", name: DISPLAY_NAMES["xing4.1-preview"], context: 1_024_000, output: 128_000, vision: VISION_MODELS.includes("xing4.1-preview") }),
     "qwen4-max": modelEntry({ id: "qwen4-max", name: DISPLAY_NAMES["qwen4-max"], rate: "x1.7", context: 1_000_000, output: 65_536, vision: VISION_MODELS.includes("qwen4-max") }),
     "kimi-k3.1-pro": modelEntry({ id: "kimi-k3.1-pro", apiId: "kimi-k3.1-pro-a", name: DISPLAY_NAMES["kimi-k3.1-pro"], rate: "x2.3", context: 1_000_000, output: 65_536, vision: VISION_MODELS.includes("kimi-k3.1-pro") }),
-    "deepseek-v4.1-flash-1214-53zmyk": modelEntry({ id: "deepseek-v4.1-flash-1214-53zmyk", name: DISPLAY_NAMES["deepseek-v4.1-flash-1214-53zmyk"], rate: "x0.4", context: 1_000_000, output: 65_536, vision: VISION_MODELS.includes("deepseek-v4.1-flash-1214-53zmyk") }),
+    "deepseek-v4.1-flash-1214": modelEntry({ id: "deepseek-v4.1-flash-1214", apiId: "deepseek-v4.1-flash-1214-53zmyk", name: DISPLAY_NAMES["deepseek-v4.1-flash-1214"], rate: "x0.4", context: 1_000_000, output: 65_536, vision: VISION_MODELS.includes("deepseek-v4.1-flash-1214") }),
   }
 }

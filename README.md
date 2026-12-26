@@ -6,7 +6,7 @@
 
 ### 天翼 AI 账号登录、superagent-auth-v1 签名、模型目录、思考档位、积分余额、每日签到与自动续期。
 
-[![version](https://img.shields.io/badge/version-0.9.4-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.9.5-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-catalog-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
@@ -22,7 +22,7 @@
 
 ## DeepSeek V4.1 Flash 1214 与底层模型
 
-**目录会列出的模型按目录原样提供。** 上游 `GET /api/v1/model-options` 现在会返回 `deepseek-v4.1-flash-1214-53zmyk`（显示名 `DeepSeek V4.1 Flash 1214`）等独立模型条目；插件按目录条目列出、原样发往上游，不把某个档位别名或回退结果标成具体底层模型。三个 `chat-pro` / `chat-flagship` / `chat-flash` 档位的底层版本仍不可证明。相关调查见 [docs/MODEL-IDENTITY.md](docs/MODEL-IDENTITY.md)。
+**目录会列出的模型按目录提供。** 上游 `GET /api/v1/model-options` 会返回 `deepseek-v4.1-flash-1214-53zmyk`（显示名 `DeepSeek V4.1 Flash 1214`）等独立模型条目；插件对外公开 id 用 `deepseek-v4.1-flash-1214`，`api.id` 保留上游 raw id `deepseek-v4.1-flash-1214-53zmyk`，请求发出前把公开 id 映射回 raw id，旧 raw id 仍可作请求别名；不把某个档位别名或回退结果标成具体底层模型。三个 `chat-pro` / `chat-flagship` / `chat-flash` 档位的底层版本仍不可证明。相关调查见 [docs/MODEL-IDENTITY.md](docs/MODEL-IDENTITY.md)。
 
 ## 模型目录
 
@@ -36,7 +36,7 @@
 | `xing4.1-preview` | Xing 4.1 Preview | — | 否 | 账号目录下发；上下文 1M / 输出 128K |
 | `qwen4-max` | Qwen4 Max | x1.7 | 是 | 账号目录下发；上下文 1M / 输出 64K |
 | `kimi-k3.1-pro` | Kimi K3.1 Pro | x2.3 | 是 | 上游 raw id `kimi-k3.1-pro-a`，对外隐藏 A 后缀；上下文 1M / 输出 64K |
-| `deepseek-v4.1-flash-1214-53zmyk` | DeepSeek V4.1 Flash 1214 · 53zmyk | x0.4 | 是 | 账号目录下发；上下文 1M / 输出 64K |
+| `deepseek-v4.1-flash-1214` | DeepSeek V4.1 Flash 1214 | x0.4 | 是 | 上游 raw id `deepseek-v4.1-flash-1214-53zmyk`，对外隐藏随机后缀；上下文 1M / 输出 64K |
 
 - 目录返回未知模型时保留上游 `display_name`；已知别名使用本地显示名。图片输入取目录 `capabilities.input.image`（目录没给该字段时才用静态兜底表）；兜底表与实时目录对齐。
 - 倍率取目录 `points_multiplier`（正数才写 `rate`）；`xing4.1-preview` 兜底表不带倍率（—），登录后以上游目录为准，未提供或为 0 时不臆断为免费。

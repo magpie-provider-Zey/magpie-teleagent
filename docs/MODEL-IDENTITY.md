@@ -2,7 +2,7 @@
 
 ## 2026-12-24 更新
 
-当日实时 `GET /api/v1/model-options?language=zh-CN`（HTTP 200）返回 7 个模型：`chat-pro` / `chat-flagship` / `chat-flash` / `xing4.1-preview` / `qwen4-max` / `kimi-k3.1-pro-a` / `deepseek-v4.1-flash-1214-53zmyk`（显示名 `DeepSeek V4.1 Flash 1214`），并直接带 `capabilities.input.image` 与对象形态 `context_limit`（`{ input, output, context }`）。因此下文「官方目录只暴露 chat-* 三个别名」「插件不提供自定义底层模型选择」只适用于 2026-11-13 当时的目录；插件现在按目录条目列出并转发，包括 `deepseek-v4.1-flash-1214-53zmyk`。三个 `chat-*` 档位的底层模型版本仍不能由目录、自报或回退行为证明。
+当日实时 `GET /api/v1/model-options?language=zh-CN`（HTTP 200）返回 7 个模型：`chat-pro` / `chat-flagship` / `chat-flash` / `xing4.1-preview` / `qwen4-max` / `kimi-k3.1-pro-a` / `deepseek-v4.1-flash-1214-53zmyk`（显示名 `DeepSeek V4.1 Flash 1214`），并直接带 `capabilities.input.image` 与对象形态 `context_limit`（`{ input, output, context }`）。因此下文「官方目录只暴露 chat-* 三个别名」「插件不提供自定义底层模型选择」只适用于 2026-11-13 当时的目录；插件现在按目录条目列出并转发，包括 `deepseek-v4.1-flash-1214-53zmyk`（对外公开 id `deepseek-v4.1-flash-1214`，`api.id` 保留 raw id，旧 raw id 可作请求别名）。三个 `chat-*` 档位的底层模型版本仍不能由目录、自报或回退行为证明。
 
 ## 结论
 

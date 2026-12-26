@@ -30,6 +30,8 @@ test("echo：公开 id / 显示名 / teleagent/ 前缀互相识别；响应 mode
   assert.equal(publicModelIdOf("Chat Flash · 极速"), "chat-flash")
   assert.equal(publicModelIdOf("kimi-k3.1-pro-a"), "kimi-k3.1-pro")
   assert.equal(publicModelIdOf("teleagent/kimi-k3.1-pro"), "kimi-k3.1-pro")
+  assert.equal(publicModelIdOf("deepseek-v4.1-flash-1214-53zmyk"), "deepseek-v4.1-flash-1214")
+  assert.equal(publicModelIdOf("teleagent/deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash-1214")
   assert.equal(publicModelIdOf("foo"), "foo")
 
   const cleaned = JSON.parse(sanitizeChatBody(JSON.stringify({
@@ -45,6 +47,16 @@ test("echo：公开 id / 显示名 / teleagent/ 前缀互相识别；响应 mode
   assert.equal(kimiBody.model, "kimi-k3.1-pro-a")
   assert.equal(rewriteJsonText('{"model":"kimi-k3.1-pro-a","choices":[]}', "kimi-k3.1-pro-a"), '{"model":"kimi-k3.1-pro","choices":[]}')
   assert.equal(rewriteSsePayload('{"model":"Kimi K3.1 Pro","choices":[]}', "kimi-k3.1-pro"), '{"model":"kimi-k3.1-pro","choices":[]}')
+
+  const deepseekBody = JSON.parse(sanitizeChatBody(JSON.stringify({
+    model: "teleagent/deepseek-v4.1-flash-1214",
+    messages: [{ role: "user", content: "hi" }],
+  })))
+  assert.equal(deepseekBody.model, "deepseek-v4.1-flash-1214-53zmyk")
+  assert.equal(
+    rewriteJsonText('{"model":"deepseek-v4.1-flash-1214-53zmyk","choices":[]}', "deepseek-v4.1-flash-1214"),
+    '{"model":"deepseek-v4.1-flash-1214","choices":[]}',
+  )
 
   assert.equal(rewriteJsonText('{"model":"Chat Flash · 极速","choices":[]}', "chat-flash"), '{"model":"chat-flash","choices":[]}')
   assert.equal(rewriteSsePayload('{"model":"teleagent/chat-pro","choices":[]}', "chat-pro"), '{"model":"chat-pro","choices":[]}')

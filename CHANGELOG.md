@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.9.5 — 2026-12-27
+
+- 模型命名对齐：上游目录的 `deepseek-v4.1-flash-1214-53zmyk` 公开 id 改为 `deepseek-v4.1-flash-1214`（去掉上游随机后缀，与其它插件同名），显示名改为 `DeepSeek V4.1 Flash 1214`；`api.id` 保留上游 raw id，旧 raw id 仍可作请求别名，请求发出前映射回 raw id，JSON / SSE 响应回显归一到公开 id。
+- 文档与测试同步：README 模型表与说明、`docs/MODEL-IDENTITY.md`、别名映射 / 目录归一 / 上游报错归属 / 回显归一断言。
+- 验证：`node --test` 82 项通过；`npm run check` 通过。
+
 ## 0.9.4 — 2026-12-24
 
 - 模型能力位改读实时目录：目录条目现在带 `capabilities.input.image`（布尔或字符串布尔），优先用它决定 `vision` / `attachment`；缺该字段时才回退静态 `VISION_MODELS`。静态兜底同步为目录值（`qwen4-max` / `kimi-k3.1-pro-a` / `deepseek-v4.1-flash-1214-53zmyk` 为 true；`chat-pro` / `chat-flagship` / `chat-flash` / `xing4.1-preview` 为 false，覆盖 2026-11-11 旧探测）。

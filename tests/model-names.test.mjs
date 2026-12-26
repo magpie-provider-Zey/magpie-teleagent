@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { API, CONTEXT_CAP, DISPLAY_NAMES, contextLimitFor, contextTagFor, fallbackModels } from "../src/provider.mjs"
+import { API, CONTEXT_CAP, DISPLAY_NAMES, apiModelIdOf, contextLimitFor, contextTagFor, fallbackModels, publicModelIdOf } from "../src/provider.mjs"
 import { accountPlanKeys, modelMap, normalizeModel } from "../src/catalog.mjs"
 
 const IDS = [
@@ -12,11 +12,12 @@ const IDS = [
   "xing4.1-preview",
   "qwen4-max",
   "kimi-k3.1-pro",
-  "deepseek-v4.1-flash-1214-53zmyk",
+  "deepseek-v4.1-flash-1214",
 ]
 
 const API_IDS = {
   "kimi-k3.1-pro": "kimi-k3.1-pro-a",
+  "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214-53zmyk",
 }
 
 const alnum = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/gu, "")
@@ -31,7 +32,13 @@ test("7 个公开模型 ID / api.id / api.url", () => {
     assert.equal(entry.api.url, API)
   }
   assert.equal(models["kimi-k3.1-pro"].api.id, "kimi-k3.1-pro-a")
+  assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash-1214-53zmyk")
   assert.equal(models["chat-flagship"].api.url, "https://agent.teleai.com.cn/superCowork/sapi/api/v1")
+  // 公开 id 去掉上游随机后缀，旧 raw id 仍可作请求别名
+  assert.equal(publicModelIdOf("deepseek-v4.1-flash-1214-53zmyk"), "deepseek-v4.1-flash-1214")
+  assert.equal(apiModelIdOf("deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash-1214-53zmyk")
+  assert.equal(apiModelIdOf("deepseek-v4.1-flash-1214-53zmyk"), "deepseek-v4.1-flash-1214-53zmyk")
+  assert.equal(publicModelIdOf("DeepSeek V4.1 Flash 1214"), "deepseek-v4.1-flash-1214")
 })
 
 test("DISPLAY_NAMES 覆盖 7 个模型且不含未证实版本", () => {
@@ -42,7 +49,7 @@ test("DISPLAY_NAMES 覆盖 7 个模型且不含未证实版本", () => {
   assert.equal(DISPLAY_NAMES["xing4.1-preview"], "Xing 4.1 Preview")
   assert.equal(DISPLAY_NAMES["qwen4-max"], "Qwen4 Max")
   assert.equal(DISPLAY_NAMES["kimi-k3.1-pro"], "Kimi K3.1 Pro")
-  assert.equal(DISPLAY_NAMES["deepseek-v4.1-flash-1214-53zmyk"], "DeepSeek V4.1 Flash 1214 · 53zmyk")
+  assert.equal(DISPLAY_NAMES["deepseek-v4.1-flash-1214"], "DeepSeek V4.1 Flash 1214")
   for (const name of Object.values(DISPLAY_NAMES)) {
     assert.doesNotMatch(name, /GLM-4\.6|GLM（版本未确认）/u)
   }
@@ -81,7 +88,7 @@ test("rate / vision 与 2026-12-24 实时目录对齐；兜底表写入目录真
   assert.equal(models["chat-flash"].rate, "x0.1")
   assert.equal(models["qwen4-max"].rate, "x1.7")
   assert.equal(models["kimi-k3.1-pro"].rate, "x2.3")
-  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].rate, "x0.4")
+  assert.equal(models["deepseek-v4.1-flash-1214"].rate, "x0.4")
   assert.equal(models["chat-pro"].limit, undefined)
   assert.equal(models["chat-pro"].tag, undefined)
   assert.equal(models["chat-pro"].capabilities.input.image, false)
@@ -90,15 +97,15 @@ test("rate / vision 与 2026-12-24 实时目录对齐；兜底表写入目录真
   assert.equal(models["xing4.1-preview"].capabilities.input.image, false)
   assert.equal(models["qwen4-max"].capabilities.input.image, true)
   assert.equal(models["kimi-k3.1-pro"].capabilities.input.image, true)
-  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].capabilities.input.image, true)
+  assert.equal(models["deepseek-v4.1-flash-1214"].capabilities.input.image, true)
   assert.equal(models["xing4.1-preview"].limit.context, 1_000_000)
   assert.equal(models["xing4.1-preview"].limit.output, 128_000)
   assert.equal(models["qwen4-max"].limit.context, 1_000_000)
   assert.equal(models["qwen4-max"].limit.output, 65_536)
   assert.equal(models["kimi-k3.1-pro"].limit.context, 1_000_000)
   assert.equal(models["kimi-k3.1-pro"].limit.output, 65_536)
-  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].limit.context, 1_000_000)
-  assert.equal(models["deepseek-v4.1-flash-1214-53zmyk"].limit.output, 65_536)
+  assert.equal(models["deepseek-v4.1-flash-1214"].limit.context, 1_000_000)
+  assert.equal(models["deepseek-v4.1-flash-1214"].limit.output, 65_536)
 })
 
 test("上下文规则：有真实值才写 limit.context 与 K tag；满 1M 归一 1,000,000 且不写 tag", () => {
@@ -200,7 +207,7 @@ test("目录新形状：capabilities.input.image 优先于旧静态表，context
   for (const [rawId, publicId] of [
     ["qwen4-max", "qwen4-max"],
     ["kimi-k3.1-pro-a", "kimi-k3.1-pro"],
-    ["deepseek-v4.1-flash-1214-53zmyk", "deepseek-v4.1-flash-1214-53zmyk"],
+    ["deepseek-v4.1-flash-1214-53zmyk", "deepseek-v4.1-flash-1214"],
   ]) {
     const entry = normalizeModel({
       model: rawId,
