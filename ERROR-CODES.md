@@ -18,7 +18,7 @@
 | `rate_limited` | 429 | 上游 429 | 换号 / 退避 |
 | `upstream_unavailable` | 502 / 503 | 上游 HTML 错误页、非流式空响应重试后仍空 | 可重试 |
 | `upstream_timeout` | 504 | 整轮 150 秒墙钟或调用方 abort | 可重试 |
-| `upstream_error` | 402 / 403 / 其它 | 业务错误；403（套餐）带 `kept` | 403 不标记账号 |
+| `upstream_error` | 402 / 403 / 其它 | 业务错误；403（套餐 / 账号封禁 40109 `current user is banned`）带 `kept` | 403 不标记账号 |
 | `not_implemented` | 501 | 不支持的端点 | 只影响该端点 |
 | `internal_error` | 502 | 插件自身异常 | 请求失败 |
 
@@ -29,6 +29,7 @@
 3. **不是登录问题的 401/403 必须带 `X-Magpie-Sign-In: kept`**：
    - `40301` / `40104` → 签名问题（改签名，不要改版本号）
    - 403 套餐/额度限制
+   - 账号封禁（`40109` / `current user is banned`）→ 403 `upstream_error` + `kept`，重新登录无效
 4. **不支持的端点用 501**，绝不能用 404（会被当成「模型不存在」只搁置模型）。
 
 ## 新增错误码

@@ -6,7 +6,7 @@
 
 ### 天翼 AI 账号登录、superagent-auth-v1 签名、模型目录、思考档位、积分余额、每日签到与自动续期。
 
-[![version](https://img.shields.io/badge/version-0.9.5-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.9.6-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-catalog-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
@@ -71,14 +71,14 @@ Token 与续期：
 - 单轮超时 10 分钟（600 秒）；流式 SSE 原生透传，非流式空响应自动重试一次（复用同一条消息/会话 id，但重新签名 nonce）。
 - 响应回显归一：JSON 与 SSE 的响应 `model` 无条件改写为请求的公开 id（未知 raw id 与真实换模型也改写，`usage` 不改动）；缺 `model` 或 `model` 非字符串的聊天完成响应补写请求公开 id，错误对象不补写；纯文本原样透传；改写后移除旧的 `content-length` / `content-encoding` 头。
 - 429 冷却：解析上游 `Retry-After`、`retry-after-ms` 或 HTTP 日期，冷却期内本地返回 429 + `Retry-After`，不再打上游；2xx/3xx 清除冷却。
-- 请求限速：按账号限制并发 2、每分钟 20 次，超限本地返回 429（`rate_limited`，带 `Retry-After`）；流式请求的并发名额在响应体读完或取消后才释放，非流式与错误响应在拿到响应后释放。同一账号连续 3 次真实鉴权失败（401 且不带 `X-Magpie-Sign-In: kept`，不含签名错误）熔断 10 分钟，熔断期内本地返回 429；其他状态码清零失败计数；403 套餐/额度与签名错误不计入。阈值与时长可通过插件选项 `rateLimit` 覆盖。
+- 请求限速：按账号限制并发 2、每分钟 20 次，超限本地返回 429（`rate_limited`，带 `Retry-After`）；流式请求的并发名额在响应体读完或取消后才释放，非流式与错误响应在拿到响应后释放。同一账号连续 3 次真实鉴权失败（401 且不带 `X-Magpie-Sign-In: kept`，不含签名错误）熔断 10 分钟，熔断期内本地返回 429；其他状态码清零失败计数；403 套餐/额度、账号封禁（40109）与签名错误不计入。阈值与时长可通过插件选项 `rateLimit` 覆盖。
 - 上游 HTML 错误页、业务 429、502 等不再误判为登录失效；非 401 错误按状态码映射并保留上游 message。
 
 ## 积分、签到与用量
 
 - 账号卡片和 `magpie quota` 显示 TeleAgent 积分；用量接口读取账号中心积分与明细，两个接口都失败才报错且不缓存失败。
 - 每日签到走 `auth.checkin`：读取 `GET /user/portal/companyStore/v3/checkDayTask` 等活动信息并提交领取；同一账号并发签到合并为一次，已完成返回 `done`；只有上游确认才报告领取成功，否则只报“签到成功”不编积分。
-- 登录态过期只认上游 401/明确错误码；签名错误（`40301` / `40104` / `40101`）带 `X-Magpie-Sign-In: kept`，不会把账号误标成失效。
+- 登录态过期只认上游 401/明确错误码；签名错误（`40301` / `40104` / `40101`）与账号封禁（`40109` / `current user is banned`）带 `X-Magpie-Sign-In: kept`，不会把账号误标成掉登录。
 - 错误码词表见 [ERROR-CODES.md](ERROR-CODES.md)。
 
 ## 安装与测试
@@ -98,7 +98,7 @@ npm run check     # 所有源码语法检查
 
 - 不支持的端点返回 501，不用 404（404 会被宿主当成模型不存在只搁置模型）。
 - 模型级错误不使用 401；401 仅用于真正登录失效，避免误摘账号。
-- 上游账号被禁用时返回 `401 session_expired` 并保留原文；这属于账号状态，不是插件错误。
+- 上游账号被封禁（`40109` / `current user is banned`）时返回 `403 upstream_error` + `X-Magpie-Sign-In: kept` 并保留原文，不标成掉登录、不计入鉴权熔断；重新登录无效。
 - 底层模型版本不可证明；`chat-pro` / `chat-flagship` / `chat-flash` 不宣称未证实的 GLM 版本。
 - 目录 `context_limit` 可能是 `null` 或对象 `{ input, output, context }`；没有上游真实值时省略 `limit.context` / `limit.output`，不写 K tag，不用未证实的 400K 预置值兜底。
 - 账号可用性：`/api/v1/model-options` 的条目字段为 `model` / `display_name` / `is_default` / `points_multiplier` / `context_limit` / `capabilities` / `description`，不含账号权限字段或“套餐 → 模型”白名单映射；显式隐藏/禁用/无权限字段和套餐白名单字段过滤只在条目确实带这些字段时生效，账号侧从账号对象与 `metadata` 读取 `plan`、`planCode`/`plan_code`、`planName`/`plan_name`、`planDisplayName`/`plan_display_name`、`tier`（大小写与下划线/连字符不敏感；登录时写入 `metadata.plan` 与 `metadata.planCode`）。上游目录条目不携带这些字段，过滤逻辑由构造样本测试覆盖；无法在本地判断免费版是否会对高倍率模型返回 403。目录本身带账号 token 请求，按账号与套餐元数据缓存。

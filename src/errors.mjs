@@ -1,5 +1,5 @@
 // 错误语义：每个出口都带 status + code + 可读的 message。
-// 401 表示账号要重新登录；403 是套餐/额度，不能因此停用账号。
+// 401 表示账号要重新登录；403 是套餐/额度或账号封禁，不能因此停用账号。
 
 export const CODES = Object.freeze({
   signInRequired: "sign_in_required",
@@ -23,6 +23,14 @@ export class ApiError extends Error {
     this.code = code
     this.internal = internal
   }
+}
+
+/** 上游 40109 / “current user is banned” 是账号被上游封禁，不是登录失效 */
+export function isBannedError(json, text = "") {
+  const code = String(json?.code ?? json?.responseCode ?? "")
+  if (code === "40109") return true
+  const message = `${json?.message ?? json?.msg ?? json?.error?.message ?? ""}\n${text ?? ""}`
+  return /current user is banned|user is banned/iu.test(message)
 }
 
 export function errorResponse(status, code, message, headers = {}, model = "") {

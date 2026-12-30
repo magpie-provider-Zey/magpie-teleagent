@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto"
 
 import { CHAT_TIMEOUT, MAX_OUTPUT, fallbackModels } from "./provider.mjs"
-import { ApiError, CODES, asApiError, errorResponse } from "./errors.mjs"
+import { ApiError, CODES, asApiError, errorResponse, isBannedError } from "./errors.mjs"
 import { postChat } from "./client.mjs"
 import { apiModelIdOf, rewriteModelResponse } from "./echo-model.mjs"
 
@@ -149,6 +149,15 @@ export async function toClientResponse(response, requestedModel = "", { stream =
         errorModel,
       )
     }
+    if (isBannedError(json, text)) {
+      return errorResponse(
+        403,
+        CODES.upstreamError,
+        `${upstreamMessage(json, text)}（TeleAgent 账号被上游封禁，重新登录无效）`,
+        modelHeaders({ "X-Magpie-Sign-In": "kept", ...extra }),
+        errorModel,
+      )
+    }
     const status = Number(response.status) || 502
     if (/html/i.test(contentType)) {
       return errorResponse(status, CODES.upstreamUnavailable, `上游返回了 HTML 错误页（HTTP ${status}）`, modelHeaders(extra), errorModel)
@@ -228,7 +237,8 @@ export function chatSignal(signal) {
 
 export function errorToResponse(error) {
   const err = asApiError(error)
+  const keepSignIn = err.code === CODES.signingError || err.status === 403
   return errorResponse(err.status || 502, err.code || CODES.upstreamError, err.message, {
-    ...(err.code === CODES.signingError ? { "X-Magpie-Sign-In": "kept" } : {}),
+    ...(keepSignIn ? { "X-Magpie-Sign-In": "kept" } : {}),
   })
 }

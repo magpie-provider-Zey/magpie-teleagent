@@ -21,8 +21,9 @@ import {
   readMasterKey,
   tokenFromRecord,
 } from "../src/auth.mjs"
-import { businessHeaders, canonicalRequest, derivedKey, refreshAccessToken, signedHeaders } from "../src/client.mjs"
+import { businessHeaders, canonicalRequest, derivedKey, refreshAccessToken, signedHeaders, unwrapBusiness } from "../src/client.mjs"
 import { isEmptyCompletion, isSigningError, sanitizeChatBody } from "../src/relay.mjs"
+import { isBannedError } from "../src/errors.mjs"
 import { beijingIso, dailyPoints, fetchPackages, fetchPoints } from "../src/benefits.mjs"
 import { fetchCatalog } from "../src/catalog.mjs"
 import { decodeTokenValue, findBrowser, tokenFromCookies } from "../src/browser.mjs"
@@ -235,6 +236,29 @@ test("40301 / 40104 判成签名问题，不是账号过期", () => {
   assert.equal(isSigningError({ code: 40301 }), true)
   assert.equal(isSigningError({ code: "40104" }), true)
   assert.equal(isSigningError({ code: 40001 }), false)
+})
+
+test("40109 / current user is banned 判成账号封禁，不是登录失效", () => {
+  assert.equal(isBannedError({ code: 40109, message: "current user is banned" }), true)
+  assert.equal(isBannedError({ code: "40109" }), true)
+  assert.equal(isBannedError({}, '{"message":"current user is banned"}'), true)
+  assert.equal(isBannedError({ code: 40114, message: "expired" }), false)
+  assert.equal(isBannedError({ code: 40301, message: "version" }), false)
+  assert.throws(
+    () => unwrapBusiness(
+      { status: 401, json: { code: 40109, message: "current user is banned" }, text: "", contentType: "application/json" },
+      "读取账号信息",
+    ),
+    (error) => error.status === 403 && error.code === "upstream_error"
+      && /banned/u.test(error.message) && /封禁/u.test(error.message),
+  )
+  assert.throws(
+    () => unwrapBusiness(
+      { status: 401, json: { code: 40114, message: "expired" }, text: "", contentType: "application/json" },
+      "读取账号信息",
+    ),
+    (error) => error.status === 401 && error.code === "session_expired",
+  )
 })
 
 function jsonResponse(payload, status = 200) {
@@ -851,6 +875,20 @@ test("续期端点：40114/401 判成登录失效，404 判成旧服务端", asy
   )
 })
 
+test("续期端点与 refresh：40109 banned 转 403 upstream_error，不抛 signIn expired", async () => {
+  const banned = async () => new Response(JSON.stringify({ code: 40109, message: "current user is banned" }), {
+    status: 401,
+    headers: { "content-type": "application/json" },
+  })
+  await assert.rejects(
+    () => refreshAccessToken(VECTOR.token, deviceIdentity("acct-123"), { fetchImpl: banned }),
+    (error) => error.status === 403 && error.code === "upstream_error" && /banned/u.test(error.message),
+  )
+  const plugin = await TeleAgentPlugin({}, { fetch: banned })
+  const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
+  assert.equal(await plugin.auth.refresh(auth), undefined)
+})
+
 test("refresh：到期前调用 token-refresh 并返回新 access/expires", async () => {
   const fetchImpl = async (url) => {
     if (String(url).includes("token-refresh")) {
@@ -982,6 +1020,34 @@ test("loader.fetch：上游 40301 → 401 + signing_error + kept", async () => {
   assert.equal(response.status, 401)
   assert.equal(response.headers.get("X-Magpie-Sign-In"), "kept")
   assert.equal(payload.error.code, "signing_error")
+})
+
+test("loader.fetch：上游 40109 current user is banned → 403 upstream_error + kept，连续 4 次不熔断", async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    return new Response(JSON.stringify({ code: 40109, message: "current user is banned" }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    })
+  }
+  const plugin = await TeleAgentPlugin({}, { fetch: fetchImpl })
+  const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
+  const loaded = await plugin.auth.loader(async () => auth)
+  const body = JSON.stringify({ model: "chat-flash", messages: [], stream: false })
+  for (let i = 0; i < 4; i += 1) {
+    const response = await loaded.fetch(
+      "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions",
+      { method: "POST", body },
+    )
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get("X-Magpie-Sign-In"), "kept")
+    const payload = await response.json()
+    assert.equal(payload.error.code, "upstream_error")
+    assert.match(payload.error.message, /current user is banned/u)
+    assert.match(payload.error.message, /封禁/u)
+  }
+  assert.equal(calls, 4)
 })
 
 test("上游报错带模型归属：x-magpie-error-model 用发往上游的 id，错误体带 model/error.model", async () => {

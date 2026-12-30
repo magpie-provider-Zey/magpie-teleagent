@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.9.6 — 2026-12-30
+
+- 账号封禁与掉登录分开：上游 `40109` / `current user is banned` 不再映射为 `401 session_expired`，改为 `403 upstream_error` + `X-Magpie-Sign-In: kept`，保留上游原文并注明「TeleAgent 账号被上游封禁，重新登录无效」；不再让宿主把账号标成掉登录，也不计入连续鉴权失败熔断。
+- 业务接口（账号信息 / 积分 / 签到）与 token 续期遇到同一封禁同样按 `403 upstream_error` 处理，续期失败不再抛 `signIn: expired`。
+- 测试与文档：补封禁判定、loader 403 + kept、续期 403、业务解包 403、熔断不计数用例；README / ERROR-CODES 同步；版本 0.9.6。
+- 验证：`node --test` 85 项通过；`npm run check` 通过。
+
 ## 0.9.5 — 2026-12-27
 
 - 模型命名对齐：上游目录的 `deepseek-v4.1-flash-1214-53zmyk` 公开 id 改为 `deepseek-v4.1-flash-1214`（去掉上游随机后缀，与其它插件同名），显示名改为 `DeepSeek V4.1 Flash 1214`；`api.id` 保留上游 raw id，旧 raw id 仍可作请求别名，请求发出前映射回 raw id，JSON / SSE 响应回显归一到公开 id。
