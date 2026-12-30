@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.9.7 — 2026-12-30
+
+- 账号封禁改回 `403 account_inactive`（仍带 `X-Magpie-Sign-In: kept`）：宿主按账号级 restricted 休息 2 小时，不再只冷却约 1 分钟；上游 40109 / `current user is banned` 的原文保留。
+- 封禁状态持久化：新增 `src/ban.mjs`，按账号键记录封禁时间与上游原话（不存令牌），默认 6 小时；`usage` 卡片在记录期内显示封禁说明并保住登录态，聊天成功才清除；签到与续期遇到封禁同样报说明，不标掉登录。
+- 测试与文档：补封禁状态、卡片、签到、聊天成功清除用例；ERROR-CODES / README / CHANGELOG 同步；版本 0.9.7。
+
 ## 0.9.6 — 2026-12-30
 
 - 账号封禁与掉登录分开：上游 `40109` / `current user is banned` 不再映射为 `401 session_expired`，改为 `403 upstream_error` + `X-Magpie-Sign-In: kept`，保留上游原文并注明「TeleAgent 账号被上游封禁，重新登录无效」；不再让宿主把账号标成掉登录，也不计入连续鉴权失败熔断。

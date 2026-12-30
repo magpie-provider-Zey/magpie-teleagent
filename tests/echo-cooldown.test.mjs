@@ -11,6 +11,7 @@ import { publicModelIdOf, rewriteJsonText, rewriteSsePayload, rewriteSseText } f
 import { sanitizeChatBody } from "../src/relay.mjs"
 
 const URL_CHAT = "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions"
+process.env.MAGPIE_TELEAGENT_BAN_STATE = join(mkdtempSync(join(tmpdir(), "teleagent-ban-")), "banned.json")
 const TOKEN = "tenant.eyJleHAiOjQxMDI0NDQ4MDB9.c2ln"
 const AUTH = () => ({
   access: TOKEN,

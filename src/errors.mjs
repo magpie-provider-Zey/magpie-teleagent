@@ -10,18 +10,21 @@ export const CODES = Object.freeze({
   upstreamUnavailable: "upstream_unavailable",
   upstreamTimeout: "upstream_timeout",
   upstreamError: "upstream_error",
+  accountInactive: "account_inactive",
   signingError: "signing_error",
   internalError: "internal_error",
   notImplemented: "not_implemented",
 })
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, code = "", internal = false } = {}) {
+  constructor(message, { status = 0, code = "", internal = false, banned = false, said = "" } = {}) {
     super(String(message ?? ""))
     this.name = "ApiError"
     this.status = status
     this.code = code
     this.internal = internal
+    this.banned = banned
+    this.said = String(said ?? "")
   }
 }
 
@@ -31,6 +34,20 @@ export function isBannedError(json, text = "") {
   if (code === "40109") return true
   const message = `${json?.message ?? json?.msg ?? json?.error?.message ?? ""}\n${text ?? ""}`
   return /current user is banned|user is banned/iu.test(message)
+}
+
+export const BANNED_SUFFIX = "TeleAgent 账号被上游封禁，重新登录无效"
+
+/** 上游原话 + 封禁说明；保留原话方便排查 */
+export function bannedMessage(said = "") {
+  const words = String(said ?? "").trim().replace(/\s+/gu, " ").slice(0, 160) || "current user is banned"
+  return `${words}（${BANNED_SUFFIX}）`
+}
+
+/** usage 卡片一行提示：长文案会被宿主截短，控制在 220 字以内 */
+export function bannedCardMessage(said = "") {
+  const words = String(said ?? "").trim().replace(/\s+/gu, " ").slice(0, 100) || "current user is banned"
+  return `TeleAgent 账号已被上游封禁（${words}），重新登录无效`
 }
 
 export function errorResponse(status, code, message, headers = {}, model = "") {

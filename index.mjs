@@ -18,7 +18,7 @@ import {
   fallbackModels,
   publicModelIdOf,
 } from "./src/provider.mjs"
-import { ApiError, CODES, errorResponse } from "./src/errors.mjs"
+import { ApiError, CODES, bannedCardMessage, errorResponse } from "./src/errors.mjs"
 import {
   accountKey,
   deviceIdentity,
@@ -41,6 +41,7 @@ import {
 import { accountPlanKeys, fetchCatalog, isUnavailableModel } from "./src/catalog.mjs"
 import { createCooldownGate, createRateLimiter, holdConcurrencyUntilDone } from "./src/cooldown.mjs"
 import { chatSignal, errorToResponse, modelsResponse, relayChat, sanitizeChatBody } from "./src/relay.mjs"
+import { bannedFor, clearBan, noteBan } from "./src/ban.mjs"
 import { chromiumLogin, findBrowser } from "./src/browser.mjs"
 
 const USAGE_TTL = 60_000
@@ -146,6 +147,20 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
     const n = Number(auth?.metadata?.maxConcurrentTasks)
     if (Number.isInteger(n) && n > 0) maxConcurrency = Math.min(n, 1000)
   }
+  const banKeyOf = (auth) => {
+    if (auth?.access) {
+      try { return accountKey(auth.access) } catch {}
+    }
+    return String(auth?.uid ?? auth?.accountId ?? "")
+  }
+  // usage 卡片：账号封禁时给一行错误，宿主会隐藏积分窗口并保住登录态
+  const bannedCard = (auth, said) => ({
+    ...(auth?.accountId ? { user: String(auth.accountId) } : {}),
+    ...(auth?.metadata?.plan ? { plan: auth.metadata.plan } : {}),
+    error: bannedCardMessage(said),
+    signIn: "kept",
+    windows: [],
+  })
 
   // 续期提前量按 token 实际寿命算（不是固定值）：一半寿命，最少 1 分钟、最多 24 小时
   let lastTtlMs = DEFAULT_TTL_MS
@@ -281,7 +296,11 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
             const expires = tokenExpiresAt(token) ?? 0
             if (expires > Date.now()) lastTtlMs = expires - Date.now()
             return { access: token, expires }
-          } catch {
+          } catch (error) {
+            if (error?.banned) {
+              noteBan(currentKey, error.said || error.message)
+              usageCache.clear()
+            }
             return undefined
           }
         }
@@ -302,6 +321,11 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
           lastTtlMs = Math.max(60_000, renewed.ttlMs ?? (renewed.expires - Date.now()))
           return { access: renewed.access, expires: renewed.expires }
         } catch (error) {
+          if (error instanceof ApiError && error.banned) {
+            noteBan(currentKey, error.said || error.message)
+            usageCache.clear()
+            return undefined
+          }
           if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
             // 旧服务端没有续期端点：先看桌面端，再退回探测有效性
             const adopted = await adoptDesktop(desktopToken())
@@ -310,6 +334,11 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
               await fetchUserInfo(auth.access, renewalIdentity, { fetchImpl })
               return undefined
             } catch (probeError) {
+              if (probeError instanceof ApiError && probeError.banned) {
+                noteBan(currentKey, probeError.said || probeError.message)
+                usageCache.clear()
+                return undefined
+              }
               if (probeError instanceof ApiError && probeError.status === 401) {
                 throw Object.assign(new Error("TeleAgent 登录已失效，请重新登录"), { signIn: "expired" })
               }
@@ -376,6 +405,7 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
               const body = sanitizeChatBody(text, { reasoningEffort: defaultEffort })
               const payload = JSON.parse(body)
               const requestedModel = typeof payload?.model === "string" ? payload.model.trim() : ""
+              const account = accountKey(fresh.access)
               if (requestedModel && isUnavailableModel(requestedModel, unavailableFor(fresh))) {
                 return errorResponse(
                   400,
@@ -383,7 +413,6 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
                   `模型已被当前账号禁用或不可用：${publicModelIdOf(requestedModel) || requestedModel}`,
                 )
               }
-              const account = accountKey(fresh.access)
               const waitMs = cooldown.remaining(account)
               if (waitMs > 0) {
                 const seconds = Math.max(1, Math.ceil(waitMs / 1000))
@@ -419,11 +448,16 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
                   stream: payload?.stream === true,
                   signal: chatSignal(init?.signal ?? request?.signal),
                   fetchImpl,
+                  onBanned: (said) => {
+                    noteBan(account, said)
+                    usageCache.clear()
+                  },
                 })
               } catch (error) {
                 rateLimiter.release(account)
                 throw error
               }
+              if (response.ok && clearBan(account)) usageCache.clear()
               cooldown.observe(account, response)
               rateLimiter.observe(account, response)
               if (payload?.stream === true && response.ok && response.body) {
@@ -446,6 +480,10 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
         syncConcurrency(auth)
         syncTtl(auth)
 
+        const account = banKeyOf(auth)
+        const held = bannedFor(account)
+        if (held) return bannedCard(auth, held.said)
+
         const cacheKey = String(auth.uid ?? auth.accountId ?? auth.access).slice(-64)
         const cached = usageCache.get(cacheKey)
         if (cached && Date.now() - cached.at < USAGE_TTL) return cached.value
@@ -456,6 +494,16 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
             fetchPoints({ token: auth.access, identity, fetchImpl }),
             fetchPackages({ token: auth.access, identity, fetchImpl }),
           ])
+          const bannedError = [pointsResult, detailResult]
+            .filter((result) => result.status === "rejected")
+            .map((result) => result.reason)
+            .find((error) => error?.banned)
+          if (bannedError) {
+            const said = bannedError.said || bannedError.message
+            noteBan(account, said)
+            usageCache.delete(cacheKey)
+            return bannedCard(auth, said)
+          }
           if (pointsResult.status === "rejected" && detailResult.status === "rejected") {
             throw detailResult.reason ?? pointsResult.reason
           }
@@ -497,6 +545,11 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
           return value
         } catch (error) {
           usageCache.delete(cacheKey)
+          if (error instanceof ApiError && error.banned) {
+            const said = error.said || error.message
+            noteBan(account, said)
+            return bannedCard(auth, said)
+          }
           if (error instanceof ApiError && error.status === 401) {
             return { error: "登录已失效，请重新登录", windows: [] }
           }
@@ -509,13 +562,20 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
         const auth = await getAuth()
         if (!auth?.access) return { outcome: "failed", message: "未登录" }
         const account = accountKey(auth.access)
+        const held = bannedFor(account)
+        if (held) {
+          return { outcome: "failed", message: bannedCardMessage(held.said), signIn: "kept" }
+        }
         const running = checkinInFlight.get(account)
         if (running) return running
 
         const task = (async () => {
           try {
             const identity = identityOfAuth(auth)
-            const welfare = await fetchWelfare({ token: auth.access, identity, fetchImpl }).catch(() => undefined)
+            const welfare = await fetchWelfare({ token: auth.access, identity, fetchImpl }).catch((error) => {
+              if (error?.banned) throw error
+              return undefined
+            })
             if (!welfare) return { outcome: "failed", message: "读取积分福利社失败，请稍后重试" }
 
             const activity = dailyActivity(welfare)
@@ -549,6 +609,12 @@ export const TeleAgentPlugin = async (_ctx = {}, options = {}) => {
               message: "领取请求已发送，但活动状态未变成 completed（服务端可能延迟或被拦截），请稍后重试",
             }
           } catch (error) {
+            if (error?.banned) {
+              const said = error.said || error.message
+              noteBan(account, said)
+              usageCache.clear()
+              return { outcome: "failed", message: bannedCardMessage(said), signIn: "kept" }
+            }
             if (error instanceof ApiError && error.status === 401) {
               return { outcome: "failed", message: "登录已失效，请重新登录" }
             }

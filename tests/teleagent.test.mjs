@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import test, { beforeEach } from "node:test"
 import { createCipheriv, pbkdf2Sync } from "node:crypto"
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -24,10 +24,15 @@ import {
 import { businessHeaders, canonicalRequest, derivedKey, refreshAccessToken, signedHeaders, unwrapBusiness } from "../src/client.mjs"
 import { isEmptyCompletion, isSigningError, sanitizeChatBody } from "../src/relay.mjs"
 import { isBannedError } from "../src/errors.mjs"
+import { BANNED_HOLD_MS, bannedFor, clearBan, noteBan } from "../src/ban.mjs"
 import { beijingIso, dailyPoints, fetchPackages, fetchPoints } from "../src/benefits.mjs"
 import { fetchCatalog } from "../src/catalog.mjs"
 import { decodeTokenValue, findBrowser, tokenFromCookies } from "../src/browser.mjs"
 import { TeleAgentPlugin, _internal } from "../index.mjs"
+
+const BAN_STATE = join(mkdtempSync(join(tmpdir(), "teleagent-ban-")), "banned.json")
+process.env.MAGPIE_TELEAGENT_BAN_STATE = BAN_STATE
+beforeEach(() => { rmSync(BAN_STATE, { force: true }) })
 
 /* 固定向量：用独立脚本按 README 的算法算出，锁住 canonical string 的格式 */
 const VECTOR = Object.freeze({
@@ -249,7 +254,7 @@ test("40109 / current user is banned 判成账号封禁，不是登录失效", (
       { status: 401, json: { code: 40109, message: "current user is banned" }, text: "", contentType: "application/json" },
       "读取账号信息",
     ),
-    (error) => error.status === 403 && error.code === "upstream_error"
+    (error) => error.status === 403 && error.code === "account_inactive" && error.banned === true
       && /banned/u.test(error.message) && /封禁/u.test(error.message),
   )
   assert.throws(
@@ -259,6 +264,21 @@ test("40109 / current user is banned 判成账号封禁，不是登录失效", (
     ),
     (error) => error.status === 401 && error.code === "session_expired",
   )
+})
+
+test("封禁状态：记录 6 小时、不存令牌、聊天成功可清除", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "teleagent-ban-unit-")), "banned.json")
+  const now = 1_800_000_000_000
+  const row = noteBan("acct-123", "current user is banned", { now, file })
+  assert.equal(row.until, now + BANNED_HOLD_MS)
+  assert.equal(bannedFor("acct-123", { now: now + 1000, file })?.said, "current user is banned")
+  assert.equal(bannedFor("acct-123", { now: now + BANNED_HOLD_MS + 1, file }), null)
+  const raw = readFileSync(file, "utf8")
+  assert.match(raw, /acct-123/u)
+  assert.doesNotMatch(raw, /eyJ/u)
+  assert.equal(clearBan("acct-123", { now: now + 1000, file }), true)
+  assert.equal(bannedFor("acct-123", { now: now + 1001, file }), null)
+  rmSync(file, { force: true })
 })
 
 function jsonResponse(payload, status = 200) {
@@ -875,18 +895,20 @@ test("续期端点：40114/401 判成登录失效，404 判成旧服务端", asy
   )
 })
 
-test("续期端点与 refresh：40109 banned 转 403 upstream_error，不抛 signIn expired", async () => {
+test("续期端点与 refresh：40109 banned 转 403 account_inactive，不抛 signIn expired", async () => {
   const banned = async () => new Response(JSON.stringify({ code: 40109, message: "current user is banned" }), {
     status: 401,
     headers: { "content-type": "application/json" },
   })
   await assert.rejects(
     () => refreshAccessToken(VECTOR.token, deviceIdentity("acct-123"), { fetchImpl: banned }),
-    (error) => error.status === 403 && error.code === "upstream_error" && /banned/u.test(error.message),
+    (error) => error.status === 403 && error.code === "account_inactive" && error.banned === true
+      && /banned/u.test(error.message) && /封禁/u.test(error.message),
   )
   const plugin = await TeleAgentPlugin({}, { fetch: banned })
   const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
   assert.equal(await plugin.auth.refresh(auth), undefined)
+  assert.match(bannedFor(accountKey(VECTOR.token))?.said ?? "", /banned/u)
 })
 
 test("refresh：到期前调用 token-refresh 并返回新 access/expires", async () => {
@@ -1022,7 +1044,7 @@ test("loader.fetch：上游 40301 → 401 + signing_error + kept", async () => {
   assert.equal(payload.error.code, "signing_error")
 })
 
-test("loader.fetch：上游 40109 current user is banned → 403 upstream_error + kept，连续 4 次不熔断", async () => {
+test("loader.fetch：上游 40109 current user is banned → 403 account_inactive + kept，连续 4 次不熔断且卡片显示封禁", async () => {
   let calls = 0
   const fetchImpl = async () => {
     calls += 1
@@ -1043,11 +1065,60 @@ test("loader.fetch：上游 40109 current user is banned → 403 upstream_error 
     assert.equal(response.status, 403)
     assert.equal(response.headers.get("X-Magpie-Sign-In"), "kept")
     const payload = await response.json()
-    assert.equal(payload.error.code, "upstream_error")
+    assert.equal(payload.error.code, "account_inactive")
     assert.match(payload.error.message, /current user is banned/u)
     assert.match(payload.error.message, /封禁/u)
   }
   assert.equal(calls, 4)
+
+  const card = await plugin.auth.usage(async () => auth)
+  assert.equal(card.signIn, "kept")
+  assert.equal(card.windows.length, 0)
+  assert.match(card.error ?? "", /封禁/u)
+  assert.match(card.error ?? "", /current user is banned/u)
+})
+
+test("聊天成功清除封禁记录；usage 在封禁期内本地显示卡片，不打上游", async () => {
+  const account = accountKey(VECTOR.token)
+  noteBan(account, "current user is banned")
+  const plugin = await TeleAgentPlugin({}, {
+    fetch: async () => {
+      throw new Error("封禁记录期内不该请求上游")
+    },
+  })
+  const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
+  const card = await plugin.auth.usage(async () => auth)
+  assert.equal(card.signIn, "kept")
+  assert.match(card.error ?? "", /封禁/u)
+
+  const okPlugin = await TeleAgentPlugin({}, {
+    fetch: async () => new Response(JSON.stringify({
+      id: "chatcmpl-1",
+      choices: [{ message: { role: "assistant", content: "你好" } }],
+    }), { status: 200, headers: { "content-type": "application/json" } }),
+  })
+  const loaded = await okPlugin.auth.loader(async () => auth)
+  const response = await loaded.fetch(
+    "https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions",
+    { method: "POST", body: JSON.stringify({ model: "chat-flash", messages: [], stream: false }) },
+  )
+  assert.equal(response.status, 200)
+  assert.equal(bannedFor(account), null)
+})
+
+test("checkin：封禁记录期内本地返回封禁说明并保住登录态", async () => {
+  const account = accountKey(VECTOR.token)
+  noteBan(account, "current user is banned")
+  const plugin = await TeleAgentPlugin({}, {
+    fetch: async () => {
+      throw new Error("封禁记录期内不该请求上游")
+    },
+  })
+  const auth = { access: VECTOR.token, metadata: { ...deviceIdentity("acct-123"), accountId: "acct-123" } }
+  const result = await plugin.auth.checkin(async () => auth)
+  assert.equal(result.outcome, "failed")
+  assert.equal(result.signIn, "kept")
+  assert.match(result.message, /封禁/u)
 })
 
 test("上游报错带模型归属：x-magpie-error-model 用发往上游的 id，错误体带 model/error.model", async () => {

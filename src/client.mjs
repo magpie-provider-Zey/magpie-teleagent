@@ -12,7 +12,7 @@ import {
   SIGN_PREFIX,
   SIGN_VERSION,
 } from "./provider.mjs"
-import { ApiError, CODES, isBannedError } from "./errors.mjs"
+import { ApiError, CODES, bannedMessage, isBannedError } from "./errors.mjs"
 import { jwtParts } from "./auth.mjs"
 
 const sha256Hex = (text) => createHash("sha256").update(text).digest("hex")
@@ -114,9 +114,11 @@ export function unwrapBusiness(result, what) {
   if (result.status === 401 || result.status === 403) {
     if (isBannedError(result.json, result.text)) {
       const message = String(result.json?.message ?? result.json?.msg ?? "").trim() || "current user is banned"
-      throw new ApiError(`${what}失败：${message}（TeleAgent 账号被上游封禁，重新登录无效）`, {
+      throw new ApiError(`${what}失败：${bannedMessage(message)}`, {
         status: 403,
-        code: CODES.upstreamError,
+        code: CODES.accountInactive,
+        banned: true,
+        said: message,
       })
     }
     throw new ApiError(`${what}失败：登录已失效（HTTP ${result.status}），请重新登录`, {
@@ -208,9 +210,11 @@ export async function refreshAccessToken(token, identity, { fetchImpl = fetch, t
   const message = String(json?.message ?? json?.msg ?? text ?? "").slice(0, 200) || "续期失败"
 
   if (isBannedError(json, text)) {
-    throw new ApiError(`token 续期失败：${message}（TeleAgent 账号被上游封禁，重新登录无效）`, {
+    throw new ApiError(`token 续期失败：${bannedMessage(message)}`, {
       status: 403,
-      code: CODES.upstreamError,
+      code: CODES.accountInactive,
+      banned: true,
+      said: message,
     })
   }
   if (terminal.includes(code) || response.status === 401) {

@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto"
 
 import { CHAT_TIMEOUT, MAX_OUTPUT, fallbackModels } from "./provider.mjs"
-import { ApiError, CODES, asApiError, errorResponse, isBannedError } from "./errors.mjs"
+import { ApiError, CODES, asApiError, bannedMessage, errorResponse, isBannedError } from "./errors.mjs"
 import { postChat } from "./client.mjs"
 import { apiModelIdOf, rewriteModelResponse } from "./echo-model.mjs"
 
@@ -125,7 +125,7 @@ function cleanBodyHeaders(headers) {
 }
 
 /** 上游响应 → 客户端 Response；stream 是请求里的 stream 标志，content-type 缺失时用它决定 SSE/JSON 改写 */
-export async function toClientResponse(response, requestedModel = "", { stream = false } = {}) {
+export async function toClientResponse(response, requestedModel = "", { stream = false, onBanned } = {}) {
   const contentType = String(response.headers.get("content-type") ?? "")
   // 报错归属：非 2xx/错误页带实际发往上游的模型 id（头 x-magpie-error-model + 体 model/error.model）
   const errorModel = requestedModel ? apiModelIdOf(requestedModel) : ""
@@ -150,10 +150,12 @@ export async function toClientResponse(response, requestedModel = "", { stream =
       )
     }
     if (isBannedError(json, text)) {
+      const said = upstreamMessage(json, text)
+      try { onBanned?.(said) } catch {}
       return errorResponse(
         403,
-        CODES.upstreamError,
-        `${upstreamMessage(json, text)}（TeleAgent 账号被上游封禁，重新登录无效）`,
+        CODES.accountInactive,
+        bannedMessage(said),
         modelHeaders({ "X-Magpie-Sign-In": "kept", ...extra }),
         errorModel,
       )
@@ -196,7 +198,7 @@ function requestedModelOf(body) {
 }
 
 /** 整轮对话：非流式空响应重试一次；每次尝试重签 nonce/时间戳；流式透传并归一已知回声 */
-export async function relayChat({ url, token, identity, body, stream, signal, fetchImpl = fetch }) {
+export async function relayChat({ url, token, identity, body, stream, signal, fetchImpl = fetch, onBanned }) {
   const ids = {
     messageId: `msg_${randomUUID().replace(/-/gu, "")}`,
     sessionId: `ses_${randomUUID().replace(/-/gu, "")}`,
@@ -205,25 +207,25 @@ export async function relayChat({ url, token, identity, body, stream, signal, fe
   const send = () => postChat({ url, token, identity, body, stream, signal, fetchImpl, ...ids })
 
   const response = await send()
-  if (stream || !response.ok) return toClientResponse(response, requestedModel, { stream })
+  if (stream || !response.ok) return toClientResponse(response, requestedModel, { stream, onBanned })
 
   const text = await response.text()
   if (/html/i.test(String(response.headers.get("content-type") ?? "")) || !isEmptyCompletion(text)) {
     return toClientResponse(
       new Response(text, { status: response.status, headers: cleanBodyHeaders(response.headers) }),
       requestedModel,
-      { stream: false },
+      { stream: false, onBanned },
     )
   }
 
   const retried = await send()
-  if (!retried.ok) return toClientResponse(retried, requestedModel, { stream: false })
+  if (!retried.ok) return toClientResponse(retried, requestedModel, { stream: false, onBanned })
   const again = await retried.text()
   if (/html/i.test(String(retried.headers.get("content-type") ?? "")) || !isEmptyCompletion(again)) {
     return toClientResponse(
       new Response(again, { status: retried.status, headers: cleanBodyHeaders(retried.headers) }),
       requestedModel,
-      { stream: false },
+      { stream: false, onBanned },
     )
   }
   return errorResponse(503, CODES.upstreamUnavailable, "上游连续两次返回空响应，请稍后重试", {}, requestedModel ? apiModelIdOf(requestedModel) : "")
